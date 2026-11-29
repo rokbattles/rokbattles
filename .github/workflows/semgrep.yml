@@ -43,8 +43,14 @@ jobs:
               --exclude-rule rust.lang.security.unsafe-usage.unsafe-usage \
               --sarif --output /results/semgrep.sarif
 
+      - name: Apply inline suppressions to the upload
+        run: |
+          # GitHub Code Scanning can surface SARIF results marked as suppressed.
+          jq '(.runs[].results) |= map(select(any(.suppressions[]?; .kind == "inSource") | not))' \
+            "$RUNNER_TEMP/semgrep/semgrep.sarif" > "$RUNNER_TEMP/semgrep/github.sarif"
+
       - name: Upload results to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
-          sarif_file: ${{ runner.temp }}/semgrep/semgrep.sarif
+          sarif_file: ${{ runner.temp }}/semgrep/github.sarif
           category: semgrep-ce

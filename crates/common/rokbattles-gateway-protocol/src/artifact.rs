@@ -463,18 +463,18 @@ impl WireRule {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, time::SystemTime};
+    use std::fs;
 
     use super::*;
 
     #[test]
     fn load_rejects_unknown_schema_version_without_needing_private_descriptors() {
-        let path = fixture_path("version");
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let path = dir.path().join("artifact.json");
         fs::write(&path, br#"{"schema_version":99,"api_map":{},"descriptors":{"messages":[]}}"#)
             .expect("fixture should write");
 
         let error = RuntimeArtifact::load(&path).expect_err("version should be rejected");
-        fs::remove_file(path).expect("fixture should be removed");
 
         assert!(matches!(
             error,
@@ -487,22 +487,13 @@ mod tests {
 
     #[test]
     fn load_rejects_incomplete_descriptor_artifact() {
-        let path = fixture_path("incomplete");
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let path = dir.path().join("artifact.json");
         fs::write(&path, br#"{"schema_version":1,"api_map":{},"descriptors":{"messages":[]}}"#)
             .expect("fixture should write");
 
         let error = RuntimeArtifact::load(&path).expect_err("artifact should be incomplete");
-        fs::remove_file(path).expect("fixture should be removed");
 
         assert!(matches!(error, ArtifactError::Invalid("required descriptor message is missing")));
-    }
-
-    fn fixture_path(name: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("system clock should be valid")
-            .as_nanos();
-        std::env::temp_dir()
-            .join(format!("rokbattles-gateway-artifact-{name}-{}-{nonce}.json", std::process::id()))
     }
 }
