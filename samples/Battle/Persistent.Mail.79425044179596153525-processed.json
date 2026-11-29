@@ -1,0 +1,437 @@
+{
+  "metadata": {
+    "gs_id": 2808,
+    "kvk": false,
+    "ll_script_schema": 921,
+    "mail_id": "79425044179596153525",
+    "mail_receiver": "player_188539739",
+    "mail_role": "gsmp",
+    "mail_time": 1795961535377866,
+    "report_id": 10150849,
+    "room_id": 0,
+    "schema": 14,
+    "server_id": 2808
+  },
+  "opponents": [
+    {
+      "alliance": {
+        "abbreviation": "LF08",
+        "id": 7956133,
+        "name": "LEGACY OF 3808"
+      },
+      "alliance_building_id": null,
+      "app_id": 2104267,
+      "app_uid": 30774129,
+      "as_battle_type": null,
+      "attack": {
+        "def": 0,
+        "id": "408244001",
+        "x": 5386.5244,
+        "y": 3149.1218
+      },
+      "auxiliary_skills": [],
+      "avatar_url": "https://plat-fau-global.lilithgame.com/p/astc/IM/10043/0/30774129/2025-11-21/6F3444C98035DFFE4DA9837CFC0184C7_250x250.jpg",
+      "battle_effects": {
+        "opponent": {
+          "modifier_sources": [],
+          "statistics": []
+        },
+        "sender": {
+          "modifier_sources": [],
+          "statistics": []
+        }
+      },
+      "battle_results": {
+        "opponent": {
+          "acclaim": 0,
+          "attack_power": -220,
+          "dead": 0,
+          "death_reduction": 0,
+          "heal": 0,
+          "kill_points": 440,
+          "merits": 0,
+          "power": -580,
+          "reinforcements_join": 0,
+          "reinforcements_leave": 0,
+          "remaining": 265881,
+          "severe_wound_reduction": 0,
+          "severely_wounded": 58,
+          "skill_power": -360,
+          "slightly_wounded": 306,
+          "troop_units": 266713,
+          "troop_units_max": 280000,
+          "watchtower": 0,
+          "watchtower_max": 0
+        },
+        "sender": {
+          "acclaim": 0,
+          "attack_power": -220,
+          "dead": 0,
+          "death_reduction": 0,
+          "heal": 0,
+          "kill_points": 1160,
+          "merits": 0,
+          "power": -220,
+          "reinforcements_join": 0,
+          "reinforcements_leave": 0,
+          "remaining": 42010,
+          "severe_wound_reduction": 0,
+          "severely_wounded": 22,
+          "skill_power": 0,
+          "slightly_wounded": 143,
+          "troop_units": 42175,
+          "troop_units_max": 261365,
+          "watchtower": 0,
+          "watchtower_max": 0
+        }
+      },
+      "camp_id": 2808,
+      "castle": {
+        "level": 25,
+        "watchtower": null,
+        "x": 5319.205,
+        "y": 3149.6934
+      },
+      "character_type": 1,
+      "commanders": {
+        "primary": {
+          "armaments": [
+            {
+              "affix": "-1",
+              "buffs": "3003_0.034000;4003_0.026000;5003_0.032000",
+              "configuration": 75102010,
+              "id": 1
+            },
+            {
+              "affix": "207",
+              "buffs": "3003_0.025000;4003_0.018000;5003_0.024000",
+              "configuration": 75219011,
+              "id": 2
+            },
+            {
+              "affix": "317",
+              "buffs": "3003_0.025000;4003_0.020000;5003_0.021000",
+              "configuration": 75302010,
+              "id": 3
+            },
+            {
+              "affix": "409",
+              "buffs": "3003_0.015000;4003_0.016000;5003_0.032000",
+              "configuration": 75402011,
+              "id": 4
+            }
+          ],
+          "awakened": true,
+          "equipment": "{1:20019_346:1,2:20020_344:1,3:20021_345:1,4:20022_350:21,5:20023_347:1,6:20024_349:1,7:20040_324:1,8:20037_383:1}",
+          "formation": 2,
+          "id": 509,
+          "level": 60,
+          "relics": null,
+          "skills": [
+            {
+              "id": 1673,
+              "level": 5
+            },
+            {
+              "id": 1676,
+              "level": 5
+            },
+            {
+              "id": 1675,
+              "level": 5
+            },
+            {
+              "id": 362,
+              "level": 5
+            }
+          ],
+          "skins": null,
+          "star_level": 6
+        },
+        "secondary": {
+          "armaments": null,
+          "awakened": true,
+          "equipment": "{}",
+          "formation": 2,
+          "id": 6,
+          "level": 60,
+          "relics": [
+            {
+              "id": 20008
+            }
+          ],
+          "skills": [
+            {
+              "id": 1010,
+              "level": 5
+            },
+            {
+              "id": 1011,
+              "level": 5
+            },
+            {
+              "id": 63,
+              "level": 5
+            },
+            {
+              "id": 1009,
+              "level": 5
+            }
+          ],
+          "skins": null,
+          "star_level": 6
+        }
+      },
+      "end_tick": 2273434,
+      "frame_url": "http://imimg.lilithcdn.com/roc/img_AvatarFrame_5.png",
+      "is_auto": 0,
+      "is_outpost": null,
+      "is_turret": null,
+      "kingdom_id": 2808,
+      "npc": {
+        "b_type": null,
+        "experience": 0,
+        "loot": null,
+        "type": null
+      },
+      "package_identifier": "com.lilithgame.roc.ios",
+      "participants": [
+        {
+          "alliance": {
+            "abbreviation": "LF08"
+          },
+          "commanders": {
+            "primary": {
+              "id": 509,
+              "level": 60
+            },
+            "secondary": {
+              "id": 6,
+              "level": 60
+            }
+          },
+          "participant_id": 3869688,
+          "player_id": 59185514,
+          "player_name": "6300PP"
+        }
+      ],
+      "player_id": 59185514,
+      "player_name": "6300PP",
+      "rally": null,
+      "server_season": "100.1",
+      "session": null,
+      "start_tick": 2273433,
+      "structure_id": null,
+      "support_skills": {
+        "enable": false,
+        "skills": []
+      },
+      "supreme_strife": {
+        "battle_id": "",
+        "ironhand_spawn_time": 0,
+        "legion_id": 0,
+        "match_id": 0,
+        "period": 0,
+        "round": 0,
+        "talents": null,
+        "team_id": 0
+      },
+      "tracking_key": "59185514_1795961492_509_6"
+    }
+  ],
+  "sender": {
+    "alliance": {
+      "abbreviation": "3662",
+      "id": 7479897,
+      "name": "Last of 300 Spartan"
+    },
+    "alliance_building_id": null,
+    "app_id": 2104267,
+    "app_uid": 230170594,
+    "as_battle_type": null,
+    "auxiliary_skills": [],
+    "avatar_url": "https://plat-fau-global.lilithgame.com/p/astc/IM/10043/0/230170594/2026-04-09/80DF551201FF813E0E2D593F3EF76AB0_250x250.jpg",
+    "camp_id": 2662,
+    "castle": {
+      "level": 25,
+      "watchtower": null,
+      "x": 5496.8027,
+      "y": 3100.5264
+    },
+    "character_type": 1,
+    "commanders": {
+      "primary": {
+        "armaments": [
+          {
+            "affix": "21101",
+            "buffs": "3002_0.035000;4002_0.029000;10002_0.017000",
+            "configuration": 75121011,
+            "id": 1
+          },
+          {
+            "affix": "201",
+            "buffs": "3002_0.021000;4002_0.023000;5002_0.020000",
+            "configuration": 75213011,
+            "id": 2
+          },
+          {
+            "affix": "21301",
+            "buffs": "3002_0.024000;4002_0.030000;5002_0.032000",
+            "configuration": 75321011,
+            "id": 3
+          },
+          {
+            "affix": "21402",
+            "buffs": "6002_0.018000;4002_0.021000;5002_0.025000",
+            "configuration": 75421011,
+            "id": 4
+          }
+        ],
+        "awakened": true,
+        "equipment": "{1:20001_95:1,2:20004_96:1,3:20009_59:1,4:20028_58:33,5:20033_70:33,6:20012_80:1,7:20040_75:1,8:20037_82:1}",
+        "formation": 13,
+        "id": 540,
+        "level": 60,
+        "relics": null,
+        "skills": [
+          {
+            "id": 389,
+            "level": 5
+          },
+          {
+            "id": 1735,
+            "level": 5
+          },
+          {
+            "id": 1736,
+            "level": 5
+          },
+          {
+            "id": 1737,
+            "level": 5
+          },
+          {
+            "id": 1738,
+            "level": 1
+          }
+        ],
+        "skins": null,
+        "star_level": 6
+      },
+      "secondary": {
+        "armaments": null,
+        "awakened": true,
+        "equipment": "{}",
+        "formation": 13,
+        "id": 619,
+        "level": 60,
+        "relics": null,
+        "skills": [
+          {
+            "id": 1833,
+            "level": 5
+          },
+          {
+            "id": 1834,
+            "level": 5
+          },
+          {
+            "id": 1835,
+            "level": 1
+          },
+          {
+            "id": 437,
+            "level": 5
+          },
+          {
+            "id": 1832,
+            "level": 5
+          }
+        ],
+        "skins": null,
+        "star_level": 6
+      }
+    },
+    "frame_url": "https://imimg.lilithcdn.com/roc/img_AvatarFrame_257.png",
+    "is_auto": 0,
+    "is_outpost": null,
+    "is_turret": null,
+    "kingdom_id": 2662,
+    "package_identifier": "com.lilithgame.roc.ios",
+    "participants": [
+      {
+        "alliance": {
+          "abbreviation": "3662"
+        },
+        "commanders": {
+          "primary": {
+            "id": 540,
+            "level": 60
+          },
+          "secondary": {
+            "id": 619,
+            "level": 60
+          }
+        },
+        "participant_id": 3867156,
+        "player_id": 188539739,
+        "player_name": "メDōɳɳata"
+      }
+    ],
+    "player_id": 188539739,
+    "player_name": "メDōɳɳata",
+    "rally": null,
+    "server_season": "100.1",
+    "session": null,
+    "structure_id": null,
+    "support_skills": {
+      "enable": false,
+      "skills": []
+    },
+    "supreme_strife": {
+      "battle_id": "",
+      "ironhand_spawn_time": 0,
+      "legion_id": 0,
+      "match_id": 0,
+      "period": 0,
+      "round": 0,
+      "talents": null,
+      "team_id": 0
+    },
+    "tracking_key": "188539739_1795960022_540_619"
+  },
+  "summary": {
+    "opponent": {
+      "dead": null,
+      "kill_points": null,
+      "remaining": null,
+      "severely_wounded": null,
+      "slightly_wounded": null,
+      "troop_units": null
+    },
+    "sender": {
+      "dead": null,
+      "kill_points": null,
+      "remaining": null,
+      "severely_wounded": null,
+      "slightly_wounded": null,
+      "troop_units": null
+    }
+  },
+  "timeline": {
+    "end_timestamp": 1795961535,
+    "events": [],
+    "sampling": [
+      {
+        "count": 42175,
+        "tick": 2273433
+      },
+      {
+        "count": 42010,
+        "tick": 2273434
+      }
+    ],
+    "start_tick": 2273433,
+    "start_timestamp": 1795961534
+  }
+}
