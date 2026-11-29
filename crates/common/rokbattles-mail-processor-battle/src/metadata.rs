@@ -58,6 +58,7 @@ impl Extractor for MetadataExtractor {
 ///
 /// Exact role `"dungeon"` returns false without inspecting sender or season data.
 /// Other roles require `SelfChar`, even with an explicit `isConquerSeason` flag.
+/// Role `"gsmp"` with home schema 9 or 10 returns false before applying the flag.
 /// A missing/null flag falls back to comparing known `COSId` with `serverId`;
 /// an unknown kingdom yields false.
 fn resolve_kvk(
@@ -73,7 +74,7 @@ fn resolve_kvk(
     let sender = require_child_object(content, "SelfChar")?;
     let is_conquer_season = optional_bool_field(content, "isConquerSeason")?;
 
-    if mail_role == "gsmp" && schema == Some(10) {
+    if mail_role == "gsmp" && matches!(schema, Some(9 | 10)) {
         return Ok(false);
     }
 
@@ -271,7 +272,12 @@ mod tests {
 
     #[test]
     fn radiant_rivalry_samples_are_non_kvk_from_both_perspectives() {
-        for mail_id in ["86860474179232862328", "87606059179232864423", "85293596179232871819"] {
+        for mail_id in [
+            "86860474179232862328",
+            "87606059179232864423",
+            "85293596179232871819",
+            "79360537179596029625",
+        ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("../../../samples/Battle/Persistent.Mail.{mail_id}.json"));
             let input: Value = serde_json::from_slice(&fs::read(path).expect("read RR sample"))

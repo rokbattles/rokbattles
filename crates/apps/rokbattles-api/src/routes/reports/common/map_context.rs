@@ -116,7 +116,7 @@ impl BattleMapContext {
 
 fn radiant_rivalry_server_id(document: &Document) -> Option<i64> {
     if nested_str(document, &["metadata", "mail_role"]) != Some("gsmp")
-        || nested_i64(document, &["metadata", "schema"]) != Some(10)
+        || !matches!(nested_i64(document, &["metadata", "schema"]), Some(9 | 10))
     {
         return None;
     }
@@ -449,10 +449,10 @@ mod tests {
     fn radiant_rivalry_overrides_home_and_kvk_independently_of_ll_script_schema() {
         for (sender, opponent) in [(3028, 3030), (3030, 3028)] {
             for kvk in [true, false] {
-                for ll_schema in [0, 224] {
+                for (schema, ll_schema) in [(10, 0), (10, 224), (9, 810)] {
                     let report = doc! {
                         "metadata": {
-                            "mail_role": "gsmp", "schema": 10, "gs_id": 3030, "server_id": 3028,
+                            "mail_role": "gsmp", "schema": schema, "gs_id": 3030, "server_id": 3028,
                             "kvk": kvk, "ll_script_schema": ll_schema,
                         },
                         "sender": { "kingdom_id": sender },

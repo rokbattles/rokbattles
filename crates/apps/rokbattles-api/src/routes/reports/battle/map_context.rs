@@ -107,4 +107,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn schema_nine_radiant_rivalry_sample_uses_the_battle_kingdom() {
+        use super::super::list_mapper::map_battle_list_document;
+
+        let sample = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../samples/Battle/Persistent.Mail.79360537179596029625-processed.json"
+        ));
+        let document: Document = serde_json::from_str(sample).expect("valid RR sample");
+        let row = map_battle_list_document(&document).expect("valid battle report");
+
+        assert_eq!(
+            row.map_context.resolve(&[]),
+            ("#1679 · Home (RR)".into(), Some(format!("{BANNER_BASE}img_ServerBanner1.png")))
+        );
+    }
 }
