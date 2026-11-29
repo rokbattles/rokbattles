@@ -237,6 +237,8 @@ mod tests {
         std::fs::write(&fixture, serde_json::to_vec(&(path, data)).expect("serialize bookmark"))
             .expect("persist bookmark");
 
+        // Relaunch the test harness to verify bookmark restoration in a fresh process.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",

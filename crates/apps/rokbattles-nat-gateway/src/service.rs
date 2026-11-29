@@ -408,6 +408,8 @@ mod tests {
             (None, Some("5678"), "error"),
             (Some("invalid"), Some("5678"), "error"),
         ] {
+            // Relaunch the test harness to keep changes to process state in the child.
+            // nosemgrep: rust.lang.security.current-exe.current-exe
             let mut command = Command::new(std::env::current_exe().expect("test executable"));
             command
                 .args(["--exact", "service::tests::process_state_checks_run_in_an_isolated_child"])

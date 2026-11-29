@@ -922,6 +922,8 @@ mod tests {
     fn committed_wal_recovers_after_process_exit_without_destructors() {
         let dir = tempfile::tempdir().expect("state directory");
 
+        // Relaunch the test harness so the fixture can exit without running destructors.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let status = Command::new(std::env::current_exe().expect("test executable"))
             .args(["--exact", "watcher::store::tests::crash_writer", "--nocapture"])
             .env("ROKBATTLES_TEST_CRASH_DIR", dir.path())
