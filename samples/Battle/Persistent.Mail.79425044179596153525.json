@@ -1,0 +1,413 @@
+{
+  "addition": "",
+  "attachments": [],
+  "body": {
+    "content": {
+      "Attacks": {
+        "408244001": {
+          "Bts": 2273433,
+          "CIdt": {
+            "AId": 7956133,
+            "AName": "LEGACY OF 3808",
+            "Abbr": "LF08",
+            "AppUid": "30774129",
+            "Avatar": "{\"avatarFrame\":\"http://imimg.lilithcdn.com/roc/img_AvatarFrame_5.png\",\"avatar\":\"https://plat-fau-global.lilithgame.com/p/astc/IM/10043/0/30774129/2025-11-21/6F3444C98035DFFE4DA9837CFC0184C7_250x250.jpg\"}",
+            "CAHAH": [],
+            "CASS": {
+              "Ban": false,
+              "ENABLE": false
+            },
+            "CId": 408244001,
+            "CK": "",
+            "COSId": 2808,
+            "CT": 1,
+            "CTK": "59185514_1795961492_509_6",
+            "CastleLevel": 25,
+            "CastlePos": {
+              "X": 5319.205,
+              "Y": 3149.6934
+            },
+            "CountryId": 2808,
+            "CtId": 3869688,
+            "HAw": true,
+            "HAw2": true,
+            "HClt2": [
+              20008,
+              3
+            ],
+            "HCte2": [
+              {
+                "ColId": 20008
+              }
+            ],
+            "HEq": "{1:20019_346:1,2:20020_344:1,3:20021_345:1,4:20022_350:21,5:20023_347:1,6:20024_349:1,7:20040_324:1,8:20037_383:1}",
+            "HEq2": "{}",
+            "HFMs": 2,
+            "HFMs2": 2,
+            "HId": 509,
+            "HId2": 6,
+            "HLv": 60,
+            "HLv2": 60,
+            "HSS": [
+              {
+                "SkillId": 1673,
+                "SkillLevel": 5
+              },
+              {
+                "SkillId": 1676,
+                "SkillLevel": 5
+              },
+              {
+                "SkillId": 1675,
+                "SkillLevel": 5
+              },
+              {
+                "SkillId": 362,
+                "SkillLevel": 5
+              }
+            ],
+            "HSS2": [
+              {
+                "SkillId": 1010,
+                "SkillLevel": 5
+              },
+              {
+                "SkillId": 1011,
+                "SkillLevel": 5
+              },
+              {
+                "SkillId": 63,
+                "SkillLevel": 5
+              },
+              {
+                "SkillId": 1009,
+                "SkillLevel": 5
+              }
+            ],
+            "HSt": 6,
+            "HSt2": 6,
+            "HTE": -1,
+            "HTJ": 0,
+            "HTJ2": 0,
+            "HWBs": {
+              "1": {
+                "Affix": "-1",
+                "Buffs": "3003_0.034000;4003_0.026000;5003_0.032000",
+                "Id": "75102010_16705"
+              },
+              "2": {
+                "Affix": "207",
+                "Buffs": "3003_0.025000;4003_0.018000;5003_0.024000",
+                "Id": "75219011_19392"
+              },
+              "3": {
+                "Affix": "317",
+                "Buffs": "3003_0.025000;4003_0.020000;5003_0.021000",
+                "Id": "75302010_16706"
+              },
+              "4": {
+                "Affix": "409",
+                "Buffs": "3003_0.015000;4003_0.016000;5003_0.032000",
+                "Id": "75402011_16707"
+              }
+            },
+            "Idt": "408244001",
+            "IfAI": 0,
+            "IsAuto": 0,
+            "KVKMorale": {
+              "CampX": 0,
+              "CampY": 0,
+              "Distance": 0,
+              "Morale": 0
+            },
+            "PId": 59185514,
+            "PName": "6300PP",
+            "PkgNameNew": "com.lilithgame.roc.ios",
+            "SerSeason": "100.1",
+            "SideId": 2808,
+            "Titan": {
+              "BattleId": "",
+              "IronHandSpawnTime": 0,
+              "LegionId": 0,
+              "MatchId": 0,
+              "Period": 0,
+              "Pioneer": false,
+              "Round": 0,
+              "TeamId": 0
+            },
+            "Udid": "00FE5D5B-E407-44C0-A98A-56B0AA3A97B0"
+          },
+          "Damage": {
+            "AddCnt": 0,
+            "AtkPower": -220,
+            "BadHurt": 22,
+            "BadReduceCnt": 0,
+            "Cnt": 42010,
+            "Contribute": 0,
+            "DeadReduceCnt": 0,
+            "Death": 0,
+            "Gt": 0,
+            "GtMax": 0,
+            "Healing": 0,
+            "Hurt": 143,
+            "HurtCntEnd": 190004,
+            "InitMax": 261365,
+            "KillScore": 1160,
+            "Max": 42175,
+            "Power": -220,
+            "RetreatCnt": 0,
+            "SkillPower": 0,
+            "UnitStifleBadHurtReduceCnt": 0,
+            "WarExploits": 0
+          },
+          "Def": 0,
+          "Ets": 2273434,
+          "Kill": {
+            "AddCnt": 0,
+            "AtkPower": -220,
+            "BadHurt": 58,
+            "BadReduceCnt": 0,
+            "Cnt": 265881,
+            "Contribute": 0,
+            "DeadReduceCnt": 0,
+            "Death": 0,
+            "Gt": 0,
+            "GtMax": 0,
+            "Healing": 0,
+            "Hurt": 306,
+            "HurtCntEnd": 12211,
+            "InitMax": 280000,
+            "KillScore": 440,
+            "Max": 266713,
+            "Power": -580,
+            "RetreatCnt": 0,
+            "SkillPower": -360,
+            "UnitStifleBadHurtReduceCnt": 0,
+            "WarExploits": 0
+          },
+          "NpcAtkExp": 0,
+          "OTs": {
+            "3869688": {
+              "Abbr": "LF08",
+              "HId": 509,
+              "HId2": 6,
+              "HLv": 60,
+              "HLv2": 60,
+              "PId": 59185514,
+              "PName": "6300PP"
+            }
+          },
+          "OppositeDu": {
+            "DuCnt": 0,
+            "DuMax": 0
+          },
+          "OpsKvkModBuffIds": [],
+          "Pos": {
+            "X": 5386.5244,
+            "Y": 3149.1218
+          },
+          "ReportShowType": 0,
+          "RewardLimited": false,
+          "SelfDu": {
+            "DuCnt": 0,
+            "DuMax": 0
+          },
+          "SelfKvkModBuffIds": [],
+          "StatShowType": 1,
+          "Tick": 2,
+          "TickStart": 2273433
+        }
+      },
+      "Btk": 2273433,
+      "Bts": 1795961534,
+      "DataOmit": false,
+      "Ets": 1795961535,
+      "Events": [],
+      "GsId": 2808,
+      "Id": 10150849,
+      "LLScriptSchema": 921,
+      "LoadSource": "oss",
+      "Role": "gsmp",
+      "RoomId": 0,
+      "STs": {
+        "3867156": {
+          "Abbr": "3662",
+          "HId": 540,
+          "HId2": 619,
+          "HLv": 60,
+          "HLv2": 60,
+          "PId": 188539739,
+          "PName": "メDōɳɳata"
+        }
+      },
+      "Samples": [
+        {
+          "Cnt": 42175,
+          "T": 2273433
+        },
+        {
+          "Cnt": 42010,
+          "T": 2273434
+        }
+      ],
+      "Schema": 14,
+      "SelfChar": {
+        "AId": 7479897,
+        "AName": "Last of 300 Spartan",
+        "Abbr": "3662",
+        "AppUid": "230170594",
+        "Avatar": "{\"avatarFrame\":\"https://imimg.lilithcdn.com/roc/img_AvatarFrame_257.png\",\"avatar\":\"https://plat-fau-global.lilithgame.com/p/astc/IM/10043/0/230170594/2026-04-09/80DF551201FF813E0E2D593F3EF76AB0_250x250.jpg\"}",
+        "CAHAH": [],
+        "CASS": {
+          "Ban": false,
+          "ENABLE": false
+        },
+        "CId": 408087201,
+        "CK": "",
+        "COSId": 2662,
+        "CT": 1,
+        "CTK": "188539739_1795960022_540_619",
+        "CastleLevel": 25,
+        "CastlePos": {
+          "X": 5496.8027,
+          "Y": 3100.5264
+        },
+        "CountryId": 2662,
+        "CtId": 3867156,
+        "HAw": true,
+        "HAw2": true,
+        "HEq": "{1:20001_95:1,2:20004_96:1,3:20009_59:1,4:20028_58:33,5:20033_70:33,6:20012_80:1,7:20040_75:1,8:20037_82:1}",
+        "HEq2": "{}",
+        "HFMs": 13,
+        "HFMs2": 13,
+        "HId": 540,
+        "HId2": 619,
+        "HLv": 60,
+        "HLv2": 60,
+        "HSS": [
+          {
+            "SkillId": 389,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1735,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1736,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1737,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1738,
+            "SkillLevel": 1
+          }
+        ],
+        "HSS2": [
+          {
+            "SkillId": 1833,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1834,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1835,
+            "SkillLevel": 1
+          },
+          {
+            "SkillId": 437,
+            "SkillLevel": 5
+          },
+          {
+            "SkillId": 1832,
+            "SkillLevel": 5
+          }
+        ],
+        "HSt": 6,
+        "HSt2": 6,
+        "HTE": -1,
+        "HTJ": 0,
+        "HTJ2": 0,
+        "HWBs": {
+          "1": {
+            "Affix": "21101",
+            "Buffs": "3002_0.035000;4002_0.029000;10002_0.017000",
+            "Id": "75121011_15848"
+          },
+          "2": {
+            "Affix": "201",
+            "Buffs": "3002_0.021000;4002_0.023000;5002_0.020000",
+            "Id": "75213011_10197"
+          },
+          "3": {
+            "Affix": "21301",
+            "Buffs": "3002_0.024000;4002_0.030000;5002_0.032000",
+            "Id": "75321011_15590"
+          },
+          "4": {
+            "Affix": "21402",
+            "Buffs": "6002_0.018000;4002_0.021000;5002_0.025000",
+            "Id": "75421011_15591"
+          }
+        },
+        "Idt": "408087201",
+        "IfAI": 0,
+        "IsAuto": 0,
+        "KVKMorale": {
+          "CampX": 0,
+          "CampY": 0,
+          "Distance": 0,
+          "Morale": 0
+        },
+        "PId": 188539739,
+        "PName": "メDōɳɳata",
+        "PkgNameNew": "com.lilithgame.roc.ios",
+        "SerSeason": "100.1",
+        "SideId": 2662,
+        "Titan": {
+          "BattleId": "",
+          "IronHandSpawnTime": 0,
+          "LegionId": 0,
+          "MatchId": 0,
+          "Period": 0,
+          "Pioneer": false,
+          "Round": 0,
+          "TeamId": 0
+        },
+        "Udid": "906F1D38-092B-4EE0-A6EB-099BD9EF3A03"
+      },
+      "SpotlightMatch": "",
+      "TickSkip": 100
+    }
+  },
+  "box": "Report",
+  "flaglist": [],
+  "holdTag": 0,
+  "id": "79425044179596153525",
+  "mailScene": 0,
+  "preMailId": "",
+  "prevBox": "",
+  "receiver": "player_188539739",
+  "receiverInfo": {
+    "Abbr": "",
+    "Name": ""
+  },
+  "reportMerge": 0,
+  "sender": "system",
+  "senderInfo": {
+    "Abbr": "",
+    "Name": "system"
+  },
+  "senderTradeTime": 0,
+  "serverId": 2808,
+  "starMark": 0,
+  "time": 1795961535377866,
+  "title": "",
+  "type": "Battle",
+  "unread": true
+}
