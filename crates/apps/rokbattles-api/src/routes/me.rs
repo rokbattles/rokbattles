@@ -57,6 +57,7 @@ pub(super) fn router(mode: RateLimitMode) -> Router<Arc<AppState>> {
                     get(loot::get_kahars_treasure),
                 )
                 .route("/governors/{governor_id}/resources", get(resources::get))
+                .route("/governors/{governor_id}/resources/carriage", get(resources::carriage::get))
                 .route_layer(Extension(Scope::GovernorDataRead)),
         );
 
