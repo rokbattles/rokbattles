@@ -20,8 +20,6 @@ const documents = {
   "terms-of-service": TermsOfService,
 };
 
-export const dynamicParams = false;
-
 export function generateStaticParams() {
   return legalDocuments.map(({ id }) => ({ slug: id }));
 }

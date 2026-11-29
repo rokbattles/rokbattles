@@ -24,8 +24,6 @@ const documents = {
 };
 const components = { DownloadOptions };
 
-export const dynamicParams = false;
-
 export function generateStaticParams() {
   return installationDocs.map(({ slug }) => ({ slug }));
 }
