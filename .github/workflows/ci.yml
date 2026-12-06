@@ -48,11 +48,19 @@ jobs:
     name: Test TypeScript
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      bundle-report-ready: ${{ steps.bundle.outputs.ready }}
+      bundle-report: ${{ steps.bundle.outputs.body }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          fetch-depth: 2
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -84,10 +92,104 @@ jobs:
         run: pnpm -F @rokbattles/site sync:legal
 
       - name: Build @rokbattles/site
-        run: pnpm -F @rokbattles/site generate:datasets && pnpm -F @rokbattles/site build
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          pnpm -F @rokbattles/site generate:datasets
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            pnpm -F @rokbattles/site build --analyze
+          else
+            pnpm -F @rokbattles/site build
+          fi
 
       - name: Build @rokbattles/desktop-client
         run: pnpm -F @rokbattles/desktop-client build
+
+      - name: Compare site bundles
+        if: github.event_name == 'pull_request'
+        id: bundle
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base_checkout="$RUNNER_TEMP/bundle-base"
+          git worktree add --detach "$base_checkout" "$BASE_SHA"
+          (
+            cd "$base_checkout"
+            export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+            pnpm install --filter @rokbattles/site... --frozen-lockfile
+            pnpm -F @rokbattles/site generate:wasm
+            pnpm -F @rokbattles/site sync:legal
+            pnpm -F @rokbattles/site generate:datasets
+            pnpm -F @rokbattles/site build --analyze
+          )
+
+          base_build="$base_checkout/packages/site/.next"
+          pr_build="packages/site/.next"
+          base_gzip="$RUNNER_TEMP/bundle-base-gzip.json"
+          pr_gzip="$RUNNER_TEMP/bundle-pr-gzip.json"
+          summary="diagnostics/analyze/data/route-summaries.json"
+          report="$RUNNER_TEMP/bundle-report.md"
+
+          python3 packages/site/scripts/measure-next-gzip.py "$base_build" > "$base_gzip"
+          python3 packages/site/scripts/measure-next-gzip.py "$pr_build" > "$pr_gzip"
+          node packages/site/scripts/compare-next-bundles.mjs \
+            "$base_build/$summary" "$pr_build/$summary" "$base_gzip" "$pr_gzip" > "$report"
+
+          if [[ -s "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          printf 'body=%s\n' "$(base64 -w 0 "$report")" >> "$GITHUB_OUTPUT"
+
+  bundle-comment:
+    name: Update bundle report comment
+    needs: test-ts
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      needs.test-ts.outputs.bundle-report-ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Update the PR comment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REPORT: ${{ needs.test-ts.outputs.bundle-report }}
+        run: |
+          pr_endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          current=$(gh api "$pr_endpoint" --jq '[.head.sha, .base.sha, .state] | @tsv')
+          if [[ "$current" != "$PR_HEAD"$'\t'"$PR_BASE"$'\t'open ]]; then
+            exit 0
+          fi
+
+          comments_endpoint="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          comment_id=$(gh api "$comments_endpoint" --paginate --jq '
+            .[] | select(.user.login == "github-actions[bot]" and
+              (.body | startswith("<!-- next-bundle-report -->"))) | .id
+          ' | sed -n '1p')
+          comment_endpoint="repos/$GITHUB_REPOSITORY/issues/comments/$comment_id"
+
+          if [[ -z "$REPORT" ]]; then
+            if [[ -n "$comment_id" ]]; then
+              gh api --method DELETE "$comment_endpoint"
+            fi
+            exit 0
+          fi
+
+          body_file="$RUNNER_TEMP/bundle-report.md"
+          printf '%s' "$REPORT" | base64 --decode > "$body_file"
+          if [[ -n "$comment_id" ]]; then
+            gh api --method PATCH "$comment_endpoint" -F "body=@$body_file" --silent
+          else
+            gh api --method POST "$comments_endpoint" -F "body=@$body_file" --silent
+          fi
 
   lint-rs:
     name: Lint Rust
