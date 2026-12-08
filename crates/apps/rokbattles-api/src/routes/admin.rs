@@ -229,7 +229,7 @@ async fn approve(
         return Ok(None);
     }
 
-    if !store.grant_role(application).await.map_err(database_error)? {
+    if !store.apply_approval(application).await.map_err(database_error)? {
         return Err(ApiError::not_found("Applicant account not found"));
     }
 
