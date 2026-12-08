@@ -10,7 +10,7 @@ allowBuilds:
   workerd: true
 
 overrides:
-  "@tailwindcss/typography>postcss-selector-parser": "6.1.5"
+  "@tailwindcss/typography>postcss-selector-parser": "6.1.6"
   "next>sharp": "-"
 
 shellEmulator: true
