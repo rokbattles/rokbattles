@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS base
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS base
 WORKDIR /app
 
-FROM rust:1.100.0-alpine@sha256:de1e0058543a81ed7b046629167db587c67a94bdf37cce14eb27f0ec83baaffb AS wasm-chef
+FROM rust:1.100.1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS wasm-chef
 WORKDIR /app
 ENV CARGO_INCREMENTAL=0
 RUN apk add --no-cache build-base openssl-dev pkgconfig libatomic libstdc++
@@ -51,7 +51,7 @@ FROM base AS builder
 RUN apk add --no-cache git libc6-compat
 COPY --link pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY --link packages/site/package.json ./packages/site/package.json
-RUN npm install --global corepack@0.36.0 && corepack enable pnpm
+RUN npm install --global corepack@0.37.0 && corepack enable pnpm
 RUN --mount=type=cache,id=rokbattles-pnpm-store,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store && \
     pnpm install --frozen-lockfile
