@@ -5810,6 +5810,91 @@ commanders:
       - img_icon_HeroProfile_BGOrange.png
       - img_icon_HeroProfile_206.png
 
+  623:
+    name: "Julius Caesar"
+    nickname: "Navigator of Rome"
+    prime: true
+    rarity: legendary
+    kvk_limit: 3
+    talents:
+      - leadership
+      - versatility
+      - attack
+    skills:
+      - slot: 1
+        id: 461
+        name: "Imperator Caesar"
+        sprite:
+          - img_HeroSkill653.png
+      - slot: 2
+        id: 1848
+        name: "Gallic Wars"
+        sprite:
+          - img_HeroSkill654.png
+      - slot: 3
+        id: 1849
+        name: "Veni, Vidi, Vici"
+        sprite:
+          - img_HeroSkill655.png
+      - slot: 4
+        id: 1850
+        name: "Triumph"
+        sprite:
+          - img_HeroSkill656.png
+      - slot: 5
+        id: 1851
+        name: "Quadruple Spectacle"
+        sprite:
+          - img_WakeUpHeroSkill127.png
+    sprite:
+      - img_icon_HeroProfile_BGMask.png
+      - img_icon_HeroProfile_BGOrange.png
+      - img_icon_HeroProfile_210.png
+
+  624:
+    name: "Cleopatra VII"
+    nickname: "Queen of the Double Crown"
+    prime: true
+    rarity: legendary
+    kvk_limit: 3
+    talents:
+      - archer
+      - versatility
+      - skill
+    skills:
+      - slot: 1
+        id: 463
+        name: "Queen's Aid"
+        expertId: 464
+        expertName: "Rage of Ra"
+        expertSprite:
+          - img_WakeUpHeroSkill126.png
+        sprite:
+          - img_HeroSkill649.png
+      - slot: 2
+        id: 1852
+        name: "Flurry Shot"
+        sprite:
+          - img_HeroSkill650.png
+      - slot: 3
+        id: 1853
+        name: "Iset's Boon"
+        sprite:
+          - img_HeroSkill651.png
+      - slot: 4
+        id: 1854
+        name: "Light of Pharos"
+        expertId: 1856
+        expertName: "Light of Pharos"
+        expertSprite:
+          - img_HeroSkill652.png
+        sprite:
+          - img_HeroSkill652.png
+    sprite:
+      - img_icon_HeroProfile_BGMask.png
+      - img_icon_HeroProfile_BGOrange.png
+      - img_icon_HeroProfile_211.png
+
   627:
     name: "Yahya ibn Khalid"
     nickname: "Grand Vizier"
