@@ -323,6 +323,8 @@ commanders:
       - img_icon_HeroProfile_BGMask.png
       - img_icon_HeroProfile_BGOrange.png
       - img_icon_HeroProfile_153.png
+    override:
+      100207: img_icon_HeroProfile_209.png
 
   10:
     name: "Charles Martel"
@@ -363,6 +365,8 @@ commanders:
       - img_icon_HeroProfile_BGMask.png
       - img_icon_HeroProfile_BGOrange.png
       - img_icon_HeroProfile_10.png
+    override:
+      100206: img_icon_HeroProfile_207.png
 
   11:
     name: "El Cid"
@@ -5401,6 +5405,8 @@ commanders:
       - img_icon_HeroProfile_BGMask.png
       - img_icon_HeroProfile_BGOrange.png
       - img_icon_HeroProfile_182.png
+    override:
+      100205: img_icon_HeroProfile_208.png
 
   596:
     name: "Ivar"
