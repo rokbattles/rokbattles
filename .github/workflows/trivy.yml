@@ -29,8 +29,8 @@ jobs:
 
       - name: Install Trivy
         env:
-          TRIVY_VERSION: "0.76.2"
-          TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+          TRIVY_VERSION: "0.77.0"
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
         run: |
           archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
           curl --fail --silent --show-error --location --retry 3 \
@@ -46,7 +46,7 @@ jobs:
             --exit-code 0 --format sarif --output "$RUNNER_TEMP/trivy.sarif" .
 
       - name: Upload results to GitHub Code Scanning
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ runner.temp }}/trivy.sarif
           category: trivy-dockerfile

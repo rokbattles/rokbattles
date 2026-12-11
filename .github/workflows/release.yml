@@ -116,8 +116,8 @@ jobs:
         shell: pwsh
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'ssign-cli'
-          # ssign v0.1.11, built from pinned source for each runner architecture.
-          cargo install --locked --git https://github.com/Le-Syl21/ssign --rev 367bf7d3da14d5041d5e47f855ae2397b8028e33 --root $installDir ssign
+          # ssign v0.1.12, built from pinned source for each runner architecture.
+          cargo install --locked --git https://github.com/Le-Syl21/ssign --rev 720b737c49b85f634f3bbc84d87160d9fb0d9077 --root $installDir ssign
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Join-Path $installDir 'bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
