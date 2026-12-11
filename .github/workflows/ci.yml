@@ -111,6 +111,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          # The event's base can differ from the shallow merge ref's first parent.
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
           base_checkout="$RUNNER_TEMP/bundle-base"
           git worktree add --detach "$base_checkout" "$BASE_SHA"
           (
