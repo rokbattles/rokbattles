@@ -124,64 +124,52 @@ export function getCommanderSkillDisplays(
     }
   }
 
-  const displays: CommanderSkillDisplay[] = [];
-  const standardEntries = entries.filter((entry) => entry.slot !== 5);
+  const expertised =
+    awakened === true ||
+    entries.some((entry) => {
+      const expertId = entry.slot === 5 ? entry.id : entry.expertId;
+      return isFinitePositiveNumber(expertId) && reportSkillById.has(expertId);
+    });
 
-  for (const entry of standardEntries) {
-    if (!isFinitePositiveNumber(entry.id)) {
+  const displays: CommanderSkillDisplay[] = [];
+  for (const entry of entries) {
+    if (entry.slot === 5 || !isFinitePositiveNumber(entry.id)) {
       continue;
     }
 
-    const expertOverrideActive =
-      isFinitePositiveNumber(entry.expertId) &&
-      (reportSkillById.has(entry.expertId) || awakened === true);
-    const level =
-      getSkillLevel(reportSkillById.get(entry.id)) ?? (expertOverrideActive ? 5 : undefined);
     const spriteUrls = getGameSpriteUrls(entry.sprite);
+    if (spriteUrls.length === 0) {
+      continue;
+    }
 
-    if (spriteUrls.length > 0) {
+    displays.push({
+      id: entry.id,
+      name: getCommanderSkillName(commanderId, entry.id),
+      level: expertised ? 5 : getSkillLevel(reportSkillById.get(entry.id)),
+      spriteUrls,
+      expert: false,
+    });
+  }
+
+  if (expertised) {
+    // An expertise can upgrade several base slots while having one display icon.
+    const expertise =
+      entries.find((entry) => entry.slot === 5) ?? entries.find((entry) => entry.expertId);
+    const id = expertise?.slot === 5 ? expertise.id : expertise?.expertId;
+    const spriteUrls = getGameSpriteUrls(
+      expertise?.slot === 5 ? expertise.sprite : expertise?.expertSprite
+    );
+    if (isFinitePositiveNumber(id) && spriteUrls.length > 0) {
       displays.push({
-        id: entry.id,
-        name: getCommanderSkillName(commanderId, entry.id),
-        level,
+        id,
+        name: getCommanderSkillName(commanderId, id),
         spriteUrls,
-        expert: false,
+        expert: true,
       });
     }
   }
 
-  const expertDisplays = entries
-    .filter((entry) => {
-      if (entry.slot === 5 && isFinitePositiveNumber(entry.id)) {
-        return reportSkillById.has(entry.id) || awakened === true;
-      }
-
-      return (
-        isFinitePositiveNumber(entry.expertId) &&
-        (reportSkillById.has(entry.expertId) || awakened === true)
-      );
-    })
-    .map((entry): CommanderSkillDisplay | null => {
-      const expertId = entry.slot === 5 ? entry.id : entry.expertId;
-      if (!isFinitePositiveNumber(expertId)) {
-        return null;
-      }
-
-      const spriteUrls = getGameSpriteUrls(entry.slot === 5 ? entry.sprite : entry.expertSprite);
-      if (spriteUrls.length === 0) {
-        return null;
-      }
-
-      return {
-        id: expertId,
-        name: getCommanderSkillName(commanderId, expertId),
-        spriteUrls,
-        expert: true,
-      };
-    })
-    .filter((display): display is CommanderSkillDisplay => display != null);
-
-  return [...displays, ...expertDisplays];
+  return displays;
 }
 
 export function getCommanderSkillSpriteUrls(
