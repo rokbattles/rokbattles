@@ -488,6 +488,9 @@ mod tests {
         upload::tests::{respond_once, response},
     };
 
+    // These checks wait on real filesystem scans, durable SQLite writes, and loopback HTTP.
+    const PROGRESS_TIMEOUT: Duration = Duration::from_secs(20);
+
     fn write_mail(dir: &Path, id: u32) {
         fs::create_dir_all(dir).expect("mail directory");
         let path = dir.join(format!("Persistent.Mail.{id}"));
@@ -518,7 +521,7 @@ mod tests {
     }
 
     async fn wait_for_uploads(dir: &Path, matches: impl Fn(&UploadStore) -> bool) -> UploadStore {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(PROGRESS_TIMEOUT, async {
             loop {
                 if let Ok(store) = UploadDb::read_for_test(dir)
                     && matches(&store)
@@ -804,7 +807,7 @@ mod tests {
             drop(streams);
         });
         let mut watcher = start_fixture(config.clone(), mail.clone(), url);
-        tokio::time::timeout(Duration::from_secs(5), request)
+        tokio::time::timeout(PROGRESS_TIMEOUT, request)
             .await
             .expect("request starts")
             .expect("request signal");
@@ -848,7 +851,7 @@ mod tests {
         let mut connections = Vec::new();
 
         for _ in 0..MAX_CONCURRENT_UPLOADS {
-            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            let (mut stream, _) = tokio::time::timeout(PROGRESS_TIMEOUT, listener.accept())
                 .await
                 .expect("requests overlap before any response")
                 .expect("upload");
@@ -940,7 +943,7 @@ mod tests {
                 stream.write_all(response.as_bytes()).await.expect("failure response");
             });
             let mut watcher = start_fixture(config.clone(), mail, url);
-            tokio::time::timeout(Duration::from_secs(5), request)
+            tokio::time::timeout(PROGRESS_TIMEOUT, request)
                 .await
                 .expect("request starts")
                 .expect("request signal");
