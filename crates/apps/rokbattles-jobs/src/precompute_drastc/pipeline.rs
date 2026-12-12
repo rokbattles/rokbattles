@@ -552,34 +552,6 @@ mod tests {
             .expect("operation should succeed");
     }
 
-    #[tokio::test]
-    #[ignore = "requires a local MongoDB database in MONGODB_URI"]
-    async fn mixed_reports_exclude_swarming_senders_but_keep_open_field_opponents() {
-        let supported = PairingKey { primary_commander_id: 6, secondary_commander_id: 3 };
-        let pipeline = build_drastc_pipeline(&[3, 6], &[supported], 0, CombatLabSeason::Soc);
-        let rows = crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await;
-        // Both pairs inform reference ranges. Only the supported one contributes confidence.
-        assert_eq!(rows.len(), 3);
-        let battles = |primary| {
-            rows.iter()
-                .find(|row| {
-                    row.get_i64("primary_commander_id") == Ok(primary)
-                        && row.contains_key("observed")
-                })
-                .expect("pair")
-                .get_document("observed")
-                .expect("totals")
-                .get_i32("total_battles")
-        };
-        assert_eq!(battles(3), Ok(1));
-        assert_eq!(battles(6), Ok(2));
-        let confidence =
-            rows.iter().find(|row| row.contains_key("unique_governors")).expect("confidence");
-        assert_eq!(confidence.get_i64("primary_commander_id"), Ok(6));
-        assert_eq!(confidence.get_i64("unique_governors"), Ok(1));
-        assert_eq!(confidence.get_i64("governor_battles_squared_sum"), Ok(4));
-    }
-
     #[test]
     fn rally_and_both_kinds_of_garrison_disqualify_open_field_fights() {
         assert_eq!(

@@ -137,6 +137,60 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
+    async fn mixed_reports_exclude_swarming_senders_but_keep_open_field_opponents() {
+        let sender = PairingKey { primary_commander_id: 3, secondary_commander_id: 6 };
+        let opponent = PairingKey { primary_commander_id: 6, secondary_commander_id: 3 };
+        for season in [CombatLabSeason::Soc, CombatLabSeason::PreSoc] {
+            let pipeline = build_drastc_pipeline(&[3, 6], &[opponent], 0, season);
+            let mut result = DrastcAggregation::default();
+            for row in crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await {
+                merge_result(&mut result, &row);
+            }
+
+            // Both pairs inform reference ranges. Only the supported one contributes confidence.
+            assert_eq!(result.observed.len(), 2);
+            assert_eq!(result.observed[&sender].total_battles, 1);
+            assert_eq!(result.observed[&opponent].total_battles, 2);
+            assert_eq!(result.confidences.len(), 1);
+            assert_eq!(result.confidences[&opponent].unique_governors, 1);
+            assert_eq!(result.confidences[&opponent].effective_governors, 1.0);
+        }
+    }
+
+    #[test]
+    fn incomplete_governor_counts_do_not_replace_observations_or_create_confidence() {
+        let key = PairingKey { primary_commander_id: 3, secondary_commander_id: 6 };
+        let mut result = DrastcAggregation::default();
+        merge_result(
+            &mut result,
+            &doc! {
+                "primary_commander_id": 3,
+                "secondary_commander_id": 6,
+                "observed": { "total_battles": 10, "kill_points_gained": 750 },
+                "reference_ranges": { "samples": 5, "damage": [10.0, 25.0] },
+            },
+        );
+
+        let counts = doc! {
+            "primary_commander_id": 3,
+            "secondary_commander_id": 6,
+            "total_battles": 10,
+            "unique_governors": 2,
+            "governor_battles_squared_sum": 50,
+        };
+        for field in counts.keys() {
+            let mut partial = counts.clone();
+            partial.remove(field);
+            merge_result(&mut result, &partial);
+        }
+        assert!(result.confidences.is_empty());
+        assert_eq!(result.observed.len(), 1);
+        assert_eq!(result.observed[&key].kill_points_gained, 750);
+        assert_eq!(result.reference_ranges.damage, ReferenceRange::new(5, 10.0, 25.0));
+    }
+
     #[test]
     fn confidence_and_observations_for_the_same_pair_merge_in_either_order() {
         let key = PairingKey { primary_commander_id: 595, secondary_commander_id: 596 };

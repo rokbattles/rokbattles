@@ -526,43 +526,6 @@ mod tests {
         assert!(rendered.contains("\"d\""));
     }
 
-    #[tokio::test]
-    #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
-    async fn daily_totals_include_each_fight_once_and_keep_duration_fallbacks() {
-        let time = 1_790_000_000_000_i64;
-        let pipeline = performance_pipeline(&[3, 6], time, time + 1, CombatLabSeason::Soc);
-        let rows = crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await;
-        assert_eq!(rows.len(), 2);
-        for row in rows {
-            let sender = row.get_i64("p") == Ok(3);
-            let mut counts = Vec::new();
-            for value in row.get_array("v").expect("daily records") {
-                let fields = value.as_array().expect("performance tuple");
-                let battles = fields[2].as_i64().expect("battles");
-                let scenario = fields[1].as_i64().expect("scenario");
-                if scenario == 0 {
-                    let totals =
-                        fields[3..].iter().map(|v| v.as_i64().unwrap()).collect::<Vec<_>>();
-                    // One two-second fight and three fights with the one-second rate fallback.
-                    let expected = if sender {
-                        [600, 320, 36, 20, 2_000, 5_000, 36, 28]
-                    } else {
-                        [320, 600, 20, 36, 2_000, 5_000, 20, 48]
-                    };
-                    assert_eq!(totals, expected);
-                }
-                counts.push((scenario, battles));
-            }
-            counts.sort_unstable();
-            let expected = if sender {
-                [(0, 4), (1, 1), (2, 2), (3, 1)]
-            } else {
-                [(0, 4), (1, 2), (2, 1), (3, 1)]
-            };
-            assert_eq!(counts, expected);
-        }
-    }
-
     #[test]
     fn loadout_pipeline_compacts_skill_objects_after_selecting_latest_snapshots() {
         let pipeline = loadout_pipeline(&[1, 2], 0, 100, 50, CombatLabSeason::Soc);

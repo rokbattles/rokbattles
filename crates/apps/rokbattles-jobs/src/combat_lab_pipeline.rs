@@ -52,38 +52,40 @@ pub(crate) fn normalize_timestamp_expr(value: Document) -> Document {
     }
 }
 
+#[cfg(test)]
+pub(crate) const TEST_MAIL_MS: i64 = 1_790_000_000_000;
+
 /// Exercise both pipelines against the same fights without reading or writing a collection.
 #[cfg(test)]
 pub(crate) async fn aggregate_test_battles(stages: Vec<Document>) -> Vec<Document> {
     use futures::TryStreamExt;
 
-    let sender = doc! {
-        "player_id": 11_i64,
-        "commanders": { "primary": { "id": 3_i64 }, "secondary": { "id": 6_i64 } },
-    };
-    let opponent = doc! {
-        "player_id": 12_i64,
-        "battle_results": {
-            "sender": { "kill_points": 150, "severely_wounded": 5, "dead": 1, "heal": 7 },
-            "opponent": { "kill_points": 80, "severely_wounded": 9, "dead": 2, "heal": 12 },
-        },
-        "commanders": { "primary": { "id": 6_i64 }, "secondary": { "id": 3_i64 } },
-    };
-    let mut rally = opponent.clone();
-    rally.insert("rally", true);
-    rally.insert("end_tick", 2_i64);
-    let mut rally_sender = sender.clone();
-    rally_sender.insert("rally", true);
-    let battle = |sender: Document, opponents: Vec<Document>| {
+    let battle = |mut sender: Document, mut opponents: Vec<Document>| {
+        sender.extend(doc! {
+            "player_id": 11_i64, "server_season": "2.1",
+            "commanders": { "primary": { "id": 3_i64 }, "secondary": { "id": 6_i64 } },
+        });
+        for opponent in &mut opponents {
+            opponent.extend(doc! {
+                "player_id": 12_i64,
+                "battle_results": {
+                    "sender": { "kill_points": 150, "severely_wounded": 5, "dead": 1, "heal": 7 },
+                    "opponent": { "kill_points": 80, "severely_wounded": 9, "dead": 2, "heal": 12 },
+                },
+                "commanders": { "primary": { "id": 6_i64 }, "secondary": { "id": 3_i64 } },
+            });
+        }
         doc! {
-            "metadata": { "kvk": true, "mail_time": 1_790_000_000_000_000_i64 },
+            "metadata": { "kvk": true, "mail_time": TEST_MAIL_MS * 1_000 },
             "sender": sender, "opponents": opponents,
         }
     };
     let reports = vec![
-        battle(sender.clone(), vec![opponent.clone()]),
-        battle(sender, vec![opponent.clone(), rally]),
-        battle(rally_sender, vec![opponent]),
+        battle(doc! {}, vec![doc! {}]),
+        battle(doc! {}, vec![doc! {}, doc! { "rally": true, "end_tick": 2_i64 }]),
+        battle(doc! { "rally": true }, vec![doc! {}]),
+        battle(doc! {}, vec![doc! { "structure_id": 1_i64 }]),
+        battle(doc! { "alliance_building_id": 1_i64 }, vec![doc! {}]),
     ];
     let source = doc! { "$documents": { "$literal": reports } };
     let client = mongodb::Client::with_uri_str(std::env::var("MONGODB_URI").expect("test URI"))
