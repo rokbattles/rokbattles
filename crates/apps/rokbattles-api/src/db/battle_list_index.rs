@@ -1,4 +1,4 @@
-//! Time-ordered partial indexes for the public battle feed.
+//! Time-ordered partial indexes for public and personal battle feeds.
 
 use mongodb::{
     IndexModel,
@@ -26,6 +26,7 @@ impl EarlyKvkSeason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BattleListIndex {
     Pvp,
+    ReceiverPvp,
     EarlyKvk(EarlyKvkSeason),
     Ark,
     Home,
@@ -56,6 +57,7 @@ impl BattleListIndex {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Pvp => "battle_time_pvp",
+            Self::ReceiverPvp => "receiver_time_pvp",
             Self::EarlyKvk(EarlyKvkSeason::One) => "battle_time_kvk_1_pvp",
             Self::EarlyKvk(EarlyKvkSeason::Two) => "battle_time_kvk_2_pvp",
             Self::EarlyKvk(EarlyKvkSeason::Three) => "battle_time_kvk_3_pvp",
@@ -113,11 +115,20 @@ impl BattleListIndex {
                 });
                 keys
             }
-            Self::Home | Self::EarlyKvk(_) | Self::Rally | Self::Garrison | Self::Building => {
-                let mut keys = doc! { "metadata.mail_time": -1 };
+            Self::Home
+            | Self::EarlyKvk(_)
+            | Self::Rally
+            | Self::Garrison
+            | Self::Building
+            | Self::ReceiverPvp => {
+                let mut keys = Document::new();
+                if self == Self::ReceiverPvp {
+                    keys.insert("metadata.mail_receiver", 1);
+                }
+                keys.insert("metadata.mail_time", -1);
                 // Keep scalar predicates ahead of the multikey opponent fields.
                 // Otherwise even a simple map filter can scan every opponent.
-                if self.is_combat_role() {
+                if self.is_combat_role() || self == Self::ReceiverPvp {
                     keys.extend(doc! {
                         "metadata.kvk": 1,
                         "metadata.mail_role": 1,
@@ -144,7 +155,11 @@ impl BattleListIndex {
     fn partial_filter(self) -> Document {
         let mut filter = doc! { "opponents.player_id": { "$gt": 0 } };
         let candidates = match self {
-            Self::Pvp | Self::OpponentPair | Self::OpponentPrimary | Self::OpponentSecondary => {
+            Self::Pvp
+            | Self::ReceiverPvp
+            | Self::OpponentPair
+            | Self::OpponentPrimary
+            | Self::OpponentSecondary => {
                 return filter;
             }
             // The time key leads each scan. A separate partial range per season
@@ -187,6 +202,7 @@ impl BattleListIndex {
     pub(super) fn models() -> impl Iterator<Item = IndexModel> {
         [
             Self::Pvp,
+            Self::ReceiverPvp,
             Self::EarlyKvk(EarlyKvkSeason::One),
             Self::EarlyKvk(EarlyKvkSeason::Two),
             Self::EarlyKvk(EarlyKvkSeason::Three),
@@ -237,6 +253,7 @@ mod tests {
         let secondary = "opponents.commanders.secondary.id";
         for (index, prefix) in [
             (Pvp, &[][..]),
+            (ReceiverPvp, &["metadata.mail_receiver"]),
             (EarlyKvk(EarlyKvkSeason::One), &[]),
             (EarlyKvk(EarlyKvkSeason::Two), &[]),
             (EarlyKvk(EarlyKvkSeason::Three), &[]),

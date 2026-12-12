@@ -78,10 +78,15 @@ impl ReportsRequest {
         if self.before_cursor.is_some() { 1 } else { -1 }
     }
 
-    /// Narrow player and receiver feeds have their own leading keys.
-    pub(super) fn public_feed_index(&self) -> Option<BattleListIndex> {
-        if self.player_id.is_some() || self.receiver_id.is_some() {
+    pub(super) fn feed_index(&self) -> Option<BattleListIndex> {
+        if self.player_id.is_some() {
             return None;
+        }
+        if self.receiver_id.is_some() {
+            // Combat tabs have smaller role indexes. Open Field needs the
+            // receiver's PvP timeline, which also bounds commander lookups.
+            return (self.receiver_kind == Some(ReceiverBattleKind::OpenField))
+                .then_some(BattleListIndex::ReceiverPvp);
         }
 
         if self.filter_type == Some(ReportsFilterType::Strife) {

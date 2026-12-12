@@ -152,7 +152,7 @@ fn build_battle_list_find_options(request: &ReportsRequest) -> FindOptions {
         .sort(doc! { "metadata.mail_time": request.sort_direction() })
         .projection(self::list_mapper::build_battle_list_projection())
         .batch_size(batch_size)
-        .hint(request.public_feed_index().map(|index| Hint::Name(index.name().to_owned())))
+        .hint(request.feed_index().map(|index| Hint::Name(index.name().to_owned())))
         .build()
 }
 
@@ -359,7 +359,6 @@ mod tests {
             ("rs", "sender"),
             ("gs", "sender"),
             ("gs", "opponent"),
-            ("kind", "open-field"),
         ] {
             for cursor in ["before", "after"] {
                 let request = parse_reports_request(&FxHashMap::from_iter([
@@ -379,6 +378,23 @@ mod tests {
                     Some(doc! { "metadata.mail_time": if cursor == "before" { 1 } else { -1 } })
                 );
             }
+        }
+    }
+
+    #[test]
+    fn personal_open_field_uses_the_receiver_timeline_in_both_directions() {
+        for (cursor, direction) in [("before", 1), ("after", -1)] {
+            let params = FxHashMap::from_iter([
+                ("receiver".to_owned(), "123".to_owned()),
+                ("kind".to_owned(), "open-field".to_owned()),
+                ("pc".to_owned(), "103".to_owned()),
+                ("sc".to_owned(), "539".to_owned()),
+                (cursor.to_owned(), "456".to_owned()),
+            ]);
+            let request = parse_reports_request(&params).expect("personal open field");
+            let options = build_battle_list_find_options(&request);
+            assert_eq!(options.hint, Some(Hint::Name("receiver_time_pvp".to_owned())));
+            assert_eq!(options.sort, Some(doc! { "metadata.mail_time": direction }));
         }
     }
 

@@ -8,7 +8,12 @@ use crate::db::{BattleListIndex, exclude_test_reports_filter, home_roles, season
 
 /// Build the MongoDB `$match` object for battle report list queries.
 pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
-    let index = request.public_feed_index();
+    let index = request.feed_index();
+    let ordered_marches = match index {
+        Some(BattleListIndex::Ark | BattleListIndex::Strife) => false,
+        Some(_) => true,
+        None => request.player_id.is_none() && request.receiver_id.is_none(),
+    };
     let mut match_pipeline: Vec<Document> =
         vec![exclude_test_reports_filter(), doc! { "opponents.player_id": { "$gt": 0 } }];
 
@@ -16,10 +21,7 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         match_pipeline.push(doc! { "metadata.mail_time": { "$gt": before_cursor } });
     } else if let Some(after_cursor) = request.after_cursor {
         match_pipeline.push(doc! { "metadata.mail_time": { "$lt": after_cursor } });
-    } else if request.player_id.is_none()
-        && request.receiver_id.is_none()
-        && !matches!(index, Some(BattleListIndex::Ark | BattleListIndex::Strife))
-    {
+    } else if ordered_marches {
         // The list mapper only accepts numeric timestamps. Bounding the time
         // key lets MongoDB use suffix keys on the first page as well.
         match_pipeline.push(doc! { "metadata.mail_time": { "$type": "number" } });
@@ -121,10 +123,7 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
 
     if let Some(pair) = request.commanders {
         let marches = commander_conditions(pair);
-        if request.player_id.is_none()
-            && request.receiver_id.is_none()
-            && !matches!(index, Some(BattleListIndex::Ark | BattleListIndex::Strife))
-        {
+        if ordered_marches {
             // Both ordered commander scans and the role indexes can bound the
             // two sides independently. A nested $or forces a fetch per role
             // candidate, even if the commander never appears in this season.
@@ -363,7 +362,7 @@ mod tests {
         for (key, path) in [("pc", "primary"), ("sc", "secondary")] {
             let params = FxHashMap::from_iter([(key.to_owned(), "545".to_owned())]);
             let request = parse_reports_request(&params).expect("valid single slot");
-            assert_eq!(request.public_feed_index(), None);
+            assert_eq!(request.feed_index(), None);
             let filter = build_reports_match(&request);
             let branches = filter.get_array("$or").expect("either side");
             assert_eq!(branches.len(), 2);
@@ -570,21 +569,35 @@ mod tests {
                 ("kind".to_owned(), kind.to_owned()),
             ]);
             let personal = build_reports_match(&parse_reports_request(&params).unwrap());
-            let mut expected = match_conditions(&personal).clone();
-            expected.push(Bson::Document(doc! { "$or": [
-                { "sender.commanders.primary.id": 103_i64, "sender.commanders.secondary.id": 539_i64 },
-                { "opponents": { "$elemMatch": {
+            let common = match_conditions(&personal);
+            let marches = [
+                doc! { "sender.commanders.primary.id": 103_i64, "sender.commanders.secondary.id": 539_i64 },
+                doc! { "opponents": { "$elemMatch": {
                     "player_id": { "$gt": 0 },
                     "commanders.primary.id": 103_i64,
                     "commanders.secondary.id": 539_i64,
                 } } },
-            ] }));
+            ];
 
             params.insert("pc".to_owned(), "103".to_owned());
             params.insert("sc".to_owned(), "539".to_owned());
             let request = parse_reports_request(&params).expect("personal commander pair");
-            assert!(request.public_feed_index().is_none());
-            assert_eq!(match_conditions(&build_reports_match(&request)), &expected, "{kind}");
+            let filter = build_reports_match(&request);
+            if kind == "open-field" {
+                let branches = filter.get_array("$or").expect("two indexed marches");
+                assert_eq!(branches.len(), marches.len());
+                for (branch, march) in branches.iter().zip(marches) {
+                    let conditions = match_conditions(branch.as_document().unwrap());
+                    assert_eq!(
+                        conditions.split_last(),
+                        Some((&Bson::Document(march), common.as_slice()))
+                    );
+                }
+            } else {
+                let conditions = match_conditions(&filter);
+                let either = Bson::Document(doc! { "$or": marches.to_vec() });
+                assert_eq!(conditions.split_last(), Some((&either, common.as_slice())), "{kind}");
+            }
         }
     }
 

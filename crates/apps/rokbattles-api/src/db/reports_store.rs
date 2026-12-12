@@ -170,6 +170,7 @@ impl ReportsStore {
             IndexModel::builder()
                 .keys(doc! { "metadata.mail_time": -1 })
                 .build(),
+            // Ark history and NPC reward queries also need the unfiltered receiver timeline.
             IndexModel::builder()
                 .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
                 .build(),
