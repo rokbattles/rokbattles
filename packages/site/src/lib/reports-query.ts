@@ -79,6 +79,7 @@ export function normalizeReportFilters(
           opponentSecondary: null,
         }
       : {}),
+    secondary: filters.secondary === filters.primary ? null : filters.secondary,
     playerId: account ? null : filters.playerId,
     subtype: subtypes && subtype && Object.hasOwn(subtypes, subtype) ? subtype : null,
     openField,

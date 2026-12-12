@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "cn";
-import { useDeferredValue, useState } from "react";
+import { useState } from "react";
 import ReportsTableHead from "@/components/reports/reports-table-head";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
@@ -15,8 +15,6 @@ import ReportsFilterBar from "./reports-filter-bar";
 import ReportsOverviewDrawer from "./reports-overview-drawer";
 import ReportsSkeletonRows from "./reports-skeleton-rows";
 import ReportsTableRow from "./reports-table-row";
-
-const FIRST_PAINT_ROWS = 25;
 
 type ReportsTableProps = {
   title: string;
@@ -39,10 +37,6 @@ export default function ReportsTable({ title, account, skeletonCount = 10 }: Rep
     changePage,
   } = useReportsPage(account);
 
-  // Paint the first screen before mounting the remaining portraits and links.
-  const largePage = data.length > FIRST_PAINT_ROWS ? loadedAt : null;
-  const deferredPage = useDeferredValue(largePage);
-  const rows = deferredPage === largePage ? data : data.slice(0, FIRST_PAINT_ROWS);
   const [overviewRow, setOverviewRow] = useState<ReportsListItem | null>(null);
 
   return (
@@ -58,7 +52,7 @@ export default function ReportsTable({ title, account, skeletonCount = 10 }: Rep
         aria-busy={loading}
         inert={loading && data.length > 0}
         className={cn(
-          "@container mt-4 transition-opacity aria-busy:opacity-50 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]",
+          "@container transition-opacity aria-busy:opacity-50 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]",
           // Keep both commander pairs and their trade visible together on phones.
           "@max-4xl:[&_table]:text-xs @max-4xl:[&_th]:min-w-0 @max-4xl:[&_tr>*]:px-1",
           "@max-4xl:[&_tr>:first-child]:whitespace-normal @max-4xl:[&_[role=img]]:size-7",
@@ -68,7 +62,7 @@ export default function ReportsTable({ title, account, skeletonCount = 10 }: Rep
       >
         <ReportsTableHead resultLabel="Duration" />
         <TableBody>
-          {rows.map((report) => (
+          {data.map((report) => (
             <ReportsTableRow
               key={report.mailId}
               report={report}

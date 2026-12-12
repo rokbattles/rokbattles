@@ -176,7 +176,7 @@ export function GovernorFilter({
   return (
     <form
       className={cn(
-        "relative col-span-full flex min-h-12 min-w-0 items-center rounded-lg border pl-3 text-zinc-400 focus-within:border-blue-400 sm:w-48",
+        "relative col-span-full flex min-h-12 min-w-0 items-center rounded-lg border pl-3 text-zinc-400 focus-within:border-blue-400 sm:w-44 sm:@max-3xl/filters:w-36",
         playerId
           ? "border-blue-400/30 bg-blue-500/10 hover:bg-blue-500/15"
           : "border-white/15 hover:border-white/25",
@@ -203,38 +203,63 @@ export function GovernorFilter({
         onKeyDown={(event) => {
           if (event.key === "Escape") setDraft(null);
         }}
-        className="h-full min-w-0 grow bg-transparent px-2 text-base font-medium text-white tabular-nums outline-none placeholder:text-[13px] placeholder:text-zinc-300 sm:text-sm sm:placeholder:text-sm"
+        className="h-full min-w-0 grow bg-transparent px-2 text-base font-medium text-white tabular-nums outline-none placeholder:text-[13px] placeholder:text-zinc-300 aria-invalid:pb-4 sm:text-sm sm:placeholder:text-sm"
       />
-      {editing && !invalid ? (
-        <button
-          type="submit"
-          aria-label={id ? "Apply governor ID" : "Clear governor ID"}
-          className="mr-1 grid size-9 shrink-0 place-items-center rounded-md text-blue-300 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-blue-400"
-        >
-          <ArrowRight className="size-4" aria-hidden />
-        </button>
-      ) : playerId || editing ? (
-        <FilterClearButton
-          label={editing ? "Cancel governor edit" : `Remove Governor #${playerId}`}
-          onClick={() => {
-            if (editing) setDraft(null);
-            else commit(null);
-            input.current?.focus();
-          }}
-        />
-      ) : null}
+      <GovernorAction
+        playerId={playerId}
+        editing={editing}
+        valid={!invalid}
+        clearing={!id}
+        onClear={() => {
+          if (editing) setDraft(null);
+          else commit(null);
+          input.current?.focus();
+        }}
+      />
       <span
         id={hint}
+        aria-live="polite"
         className={
           invalid
-            ? "absolute top-full left-0 z-10 mt-1 rounded-md bg-zinc-800 p-2 text-xs text-red-300 shadow-md"
+            ? "pointer-events-none absolute bottom-0.5 left-9 text-xs text-red-300"
             : "sr-only"
         }
       >
-        {invalid
-          ? "Enter a valid numeric governor ID."
-          : "Press Enter to match the sender or an opponent."}
+        {invalid ? "Invalid ID" : "Press Enter to match the sender or an opponent."}
       </span>
     </form>
+  );
+}
+
+function GovernorAction({
+  playerId,
+  editing,
+  valid,
+  clearing,
+  onClear,
+}: {
+  playerId: number | null;
+  editing: boolean;
+  valid: boolean;
+  clearing: boolean;
+  onClear: () => void;
+}) {
+  if (editing && valid) {
+    return (
+      <button
+        type="submit"
+        aria-label={clearing ? "Clear governor ID" : "Apply governor ID"}
+        className="mr-1 grid size-9 shrink-0 place-items-center rounded-md text-blue-300 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-blue-400"
+      >
+        <ArrowRight className="size-4" aria-hidden />
+      </button>
+    );
+  }
+  if (!editing && !playerId) return null;
+  return (
+    <FilterClearButton
+      label={editing ? "Cancel governor edit" : `Remove Governor #${playerId}`}
+      onClick={onClear}
+    />
   );
 }

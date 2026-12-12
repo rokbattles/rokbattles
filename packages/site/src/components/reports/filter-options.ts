@@ -41,7 +41,8 @@ export const commanderPairs = {
   ],
 } as const;
 
-export type CommanderSlot = (typeof commanderPairs)[keyof typeof commanderPairs][number];
+type CommanderPair = (typeof commanderPairs)[keyof typeof commanderPairs];
+export type CommanderSlot = CommanderPair[number];
 
 export function visibleCommanderPairs(filters: ReportFilters) {
   // Shared links with side-specific constraints keep those pairs until cleared.
@@ -54,6 +55,17 @@ export function visibleCommanderPairs(filters: ReportFilters) {
 export function commanderSlotLabel(slot: CommanderSlot, id: number | null) {
   const side = slot.side === "either" ? "" : `${sides[slot.side]} · `;
   return `${side}${slot.position} ${id ? getCommanderLabel(id) : "commander"}`;
+}
+
+export function commanderPairLabel([primary, secondary]: CommanderPair, filters: ReportFilters) {
+  const first = filters[primary.key];
+  const second = filters[secondary.key];
+  if (!first && !second) return "Commanders";
+  if (!first) return commanderSlotLabel(secondary, second);
+  if (!second) return commanderSlotLabel(primary, first);
+  // Keep both visible names together for voice controls.
+  const side = primary.side === "either" ? "" : `${sides[primary.side]} · `;
+  return `${side}Primary and Secondary ${getCommanderLabel(first)} ${getCommanderLabel(second)}`;
 }
 
 export function battleTypeLabel({ type, subtype }: ReportFilters) {

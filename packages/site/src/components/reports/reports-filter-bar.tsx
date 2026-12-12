@@ -1,7 +1,7 @@
 "use client";
 
 import { LoaderCircle, Map as MapIcon, Swords, Users } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Heading } from "@/components/ui/heading";
 import type { ReportFilters } from "@/lib/reports-query";
 import { BattleRoleEditor, BattleTypeEditor, GovernorFilter } from "./battle-filters";
@@ -9,7 +9,7 @@ import { CommanderEditor, CommanderSelection } from "./commander-filter";
 import {
   battleRoleChips,
   battleTypeLabel,
-  commanderSlotLabel,
+  commanderPairLabel,
   sides,
   visibleCommanderPairs,
 } from "./filter-options";
@@ -38,8 +38,10 @@ export default function ReportsFilterBar({
   loading,
 }: ReportsFilterBarProps) {
   const group = useRef<HTMLDivElement>(null);
+  const [governorReset, setGovernorReset] = useState(0);
 
   function apply(changes: Partial<ReportFilters> | null, trigger?: HTMLButtonElement | null) {
+    if (!changes) setGovernorReset((key) => key + 1);
     update(changes);
     requestAnimationFrame(() => restoreFilterFocus(group.current, trigger));
   }
@@ -51,32 +53,16 @@ export default function ReportsFilterBar({
 
   return (
     <>
-      <div className="flex min-h-8 items-center justify-between gap-2">
-        <Heading>{title}</Heading>
-        <div className="flex items-center gap-2">
-          {active ? (
-            <button
-              type="button"
-              className="shrink-0 whitespace-nowrap rounded-lg p-1.5 text-sm font-medium text-zinc-400 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400"
-              onClick={() => apply(null)}
-            >
-              Clear all
-            </button>
-          ) : null}
-          {loading ? (
-            <span role="status" className="flex items-center gap-2 text-xs text-zinc-400">
-              <LoaderCircle aria-hidden className="size-4 animate-spin" />
-              <span className="max-sm:sr-only">Updating reports</span>
-            </span>
-          ) : null}
-        </div>
-      </div>
+      <Heading>{title}</Heading>
       <div
         ref={group}
         role="group"
         aria-label="Filter battle reports"
-        className="mt-4 grid grid-cols-2 items-stretch gap-2.5 sm:flex sm:flex-wrap"
+        className="@container/filters mt-3 grid grid-cols-2 items-stretch gap-2.5 sm:flex sm:flex-wrap"
       >
+        {!personal ? (
+          <GovernorFilter key={governorReset} playerId={playerId} apply={update} />
+        ) : null}
         <FilterPopover
           title="Battle type"
           label={typeLabel || "Battle type"}
@@ -104,9 +90,6 @@ export default function ReportsFilterBar({
         {visibleCommanderPairs(filters).map((pair) => {
           const [primary, secondary] = pair;
           const selected = pair.filter(({ key }) => filters[key]);
-          const label = selected
-            .map((slot) => commanderSlotLabel(slot, filters[slot.key]))
-            .join(" and ");
           return (
             <FilterPopover
               key={primary.side}
@@ -116,7 +99,7 @@ export default function ReportsFilterBar({
                   : `${sides[primary.side]} commanders`
               }
               icon={Users}
-              label={label || "Commanders"}
+              label={commanderPairLabel(pair, filters)}
               selection={
                 selected.length ? (
                   <span className="flex min-w-0 items-center gap-2.5 divide-x divide-white/20">
@@ -132,11 +115,27 @@ export default function ReportsFilterBar({
               filters={filters}
               apply={apply}
               editor={CommanderEditor}
-              slot={!filters[primary.key] || filters[secondary.key] ? primary : secondary}
+              slot={filters[primary.key] && !filters[secondary.key] ? secondary : primary}
             />
           );
         })}
-        {!personal ? <GovernorFilter playerId={playerId} apply={update} /> : null}
+      </div>
+      <div className="flex h-9 items-center gap-4 text-sm text-zinc-400">
+        {active ? (
+          <button
+            type="button"
+            className="-ml-1.5 rounded-lg p-1.5 font-medium hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400"
+            onClick={() => apply(null)}
+          >
+            Clear all
+          </button>
+        ) : null}
+        {loading ? (
+          <span role="status" className="flex items-center gap-2 text-xs">
+            <LoaderCircle aria-hidden className="size-4 motion-safe:animate-spin" />
+            Updating reports
+          </span>
+        ) : null}
       </div>
     </>
   );

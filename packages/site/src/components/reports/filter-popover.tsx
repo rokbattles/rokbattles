@@ -64,20 +64,35 @@ function fitSheetToViewport(sheet: HTMLDivElement | null) {
 export function FilterClearButton({
   label,
   onClick,
+  className,
 }: {
   label: string;
+  className?: string;
   onClick: MouseEventHandler<HTMLButtonElement>;
 }) {
   return (
     <button
       type="button"
       aria-label={label}
-      className="mr-1 grid size-9 shrink-0 place-items-center self-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400"
+      className={cn(
+        "mr-1 grid size-9 shrink-0 place-items-center self-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400",
+        className
+      )}
       onClick={onClick}
     >
       <X className="size-4" aria-hidden />
     </button>
   );
+}
+
+function useFilterLayout() {
+  // Keep the current editor mounted across rotation so its draft survives.
+  const [editorLayout, setEditorLayout] = useState<"sheet" | "popover" | null>(null);
+  const mobile = useMediaQuery("(width < 40rem), (pointer: coarse) and (height < 32rem)", {});
+  const layout = editorLayout ?? (mobile ? "sheet" : "popover");
+  const open = editorLayout !== null;
+  const setOpen = (show: boolean) => setEditorLayout(show ? layout : null);
+  return { layout, open, setOpen };
 }
 
 export function FilterPopover({
@@ -91,12 +106,7 @@ export function FilterPopover({
   apply,
   editor: Editor,
 }: FilterPopoverProps) {
-  // Keep the current editor mounted across rotation so its draft survives.
-  const [editorLayout, setEditorLayout] = useState<"sheet" | "popover" | null>(null);
-  const mobile = useMediaQuery("(width < 40rem), (pointer: coarse) and (height < 32rem)", {});
-  const layout = editorLayout ?? (mobile ? "sheet" : "popover");
-  const open = editorLayout !== null;
-  const setOpen = (show: boolean) => setEditorLayout(show ? layout : null);
+  const { layout, open, setOpen } = useFilterLayout();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -116,7 +126,7 @@ export function FilterPopover({
       type="button"
       aria-label={selection ? `Edit ${label}` : label}
       className={cn(
-        "inline-flex min-h-10 grow min-w-0 items-center gap-2 rounded-lg px-3 text-left outline-offset-2 focus-visible:outline-2 focus-visible:outline-blue-400 sm:min-h-9",
+        "inline-flex min-h-10 grow min-w-0 items-center gap-2 rounded-lg px-3 text-left outline-offset-2 focus-visible:outline-2 focus-visible:outline-blue-400 sm:min-h-9 sm:text-balance sm:leading-[18px] sm:@max-3xl/filters:gap-1 sm:@max-3xl/filters:px-2",
         selection && "pr-2",
         !slot && "max-sm:py-1"
       )}
@@ -149,8 +159,11 @@ export function FilterPopover({
     <div
       className={cn(
         "inline-flex min-w-0 max-w-full items-stretch rounded-lg border text-[13px] sm:text-sm font-medium transition-colors has-data-popup-open:border-blue-400/60",
-        "min-h-12",
-        slot && "col-span-full h-12 sm:w-[23rem]",
+        // Give a selected pair room for both portraits without stretching short labels.
+        "min-h-12 sm:max-w-max sm:grow sm:@max-3xl/filters:text-[13px]",
+        slot
+          ? "col-span-full sm:basis-68 sm:@max-3xl/filters:basis-64"
+          : "sm:basis-37 sm:@max-3xl/filters:basis-32",
         selection
           ? "border-blue-400/30 bg-blue-500/10 text-white hover:bg-blue-500/15"
           : "border-white/15 text-zinc-200 hover:border-white/25 hover:bg-white/5"

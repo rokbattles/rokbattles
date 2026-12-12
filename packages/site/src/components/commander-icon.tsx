@@ -29,8 +29,8 @@ export function CommanderIcon({
     return null;
   }
 
-  // A page can show 400 commanders. Paint the shared frame and background
-  // behind the lazy-loaded portrait, in CSS's front-to-back order.
+  // Paint the shared frame and background behind the lazy-loaded portrait
+  // in CSS's front-to-back order, saving two image nodes per commander.
   const backgroundImage = spriteUrls
     .slice(0, -1)
     .reverse()

@@ -2,7 +2,7 @@
 
 import { Combobox } from "@base-ui/react/combobox";
 import { cn } from "cn";
-import { Check, Search, UserRound, X } from "lucide-react";
+import { Check, Search, UserRound } from "lucide-react";
 import { useRef, useState } from "react";
 import { CommanderIcon } from "@/components/commander-icon";
 import {
@@ -71,11 +71,14 @@ export function CommanderEditor({
   const [active, setActive] = useState<Slot>(() => initialSlot);
   const [query, setQuery] = useState("");
   const search = searchKey(query);
-  const items = search
-    ? commanderChoices.filter((item) => matchesCommander(item, search))
-    : commanderChoices;
+  const other = active === primary ? secondary : primary;
+  const excludedId = draft[other.key];
+  const items = commanderChoices.filter(
+    (item) => item.id !== excludedId && (!search || matchesCommander(item, search))
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const [start, setStart] = useState(0);
+  const [highlight, setHighlight] = useState(-1);
 
   function resetList() {
     setStart(0);
@@ -104,6 +107,7 @@ export function CommanderEditor({
   }
 
   function selectCommander(id: number) {
+    if (id === excludedId) return;
     setDraft({ ...draft, [active.key]: id });
     focusSlot(!draft[secondary.key] ? secondary : active);
   }
@@ -169,7 +173,8 @@ export function CommanderEditor({
           }
         }}
         onItemHighlighted={(_, details) => {
-          if (details.reason === "keyboard") revealOption(details.index);
+          setHighlight(details.index);
+          if (details.reason !== "pointer") revealOption(details.index);
         }}
       >
         <div className="relative">
@@ -181,17 +186,14 @@ export function CommanderEditor({
             ref={inputRef}
             aria-label={`Search ${active.position} commanders`}
             placeholder="Search commanders"
-            className="w-full rounded-lg border border-white/15 bg-zinc-900 px-9 py-2 text-base outline-none placeholder:text-zinc-400 focus:border-blue-400 sm:text-sm"
+            className="w-full rounded-lg border border-white/15 bg-zinc-900 py-2 pr-11 pl-9 text-base outline-none placeholder:text-zinc-400 focus:border-blue-400 sm:text-sm"
           />
           {query ? (
-            <button
-              type="button"
-              aria-label="Clear search"
+            <FilterClearButton
+              label="Clear search"
               onClick={() => focusSlot(active, true)}
-              className="absolute inset-y-0 right-0 px-3 text-zinc-400 hover:text-white"
-            >
-              <X className="size-4" aria-hidden />
-            </button>
+              className="absolute top-1/2 right-0 -translate-y-1/2"
+            />
           ) : null}
         </div>
         <Combobox.Empty className="grid h-56 min-h-11 place-items-center text-zinc-400 empty:hidden">
@@ -207,43 +209,54 @@ export function CommanderEditor({
             setStart(Math.max(0, first - VISIBLE_ROWS));
           }}
         >
-          <div style={{ height: items.length * ROW_HEIGHT, paddingTop: start * ROW_HEIGHT }}>
-            {items.slice(start, start + VISIBLE_ROWS * 3).map((item, offset) => (
-              <Combobox.Item
-                key={item.id}
-                index={start + offset}
-                aria-posinset={start + offset + 1}
-                aria-setsize={items.length}
-                style={{ height: ROW_HEIGHT }}
-                value={item}
-                onPointerDownCapture={(event) => {
-                  // WebKit suppresses the tap's click if pointerdown is canceled.
-                  if (event.pointerType === "touch") event.preventBaseUIHandler();
-                }}
-                // Skipping pointerdown also skips Base UI's drag tracking. Only commit
-                // on click so a tap's synthetic mouseup cannot fill the next slot.
-                onMouseUp={(event) => event.preventBaseUIHandler()}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 outline-none data-highlighted:bg-white/10 data-selected:text-blue-300"
-              >
-                <span aria-hidden>
-                  <CommanderIcon
-                    id={item.id}
-                    alt={item.name}
-                    awakened
-                    className="size-10"
-                    sizes="40px"
-                  />
-                </span>
-                <span className="grow">{item.name}</span>
-                <Combobox.ItemIndicator>
-                  <Check className="size-4" aria-hidden />
-                </Combobox.ItemIndicator>
-              </Combobox.Item>
-            ))}
+          <div className="relative" style={{ height: items.length * ROW_HEIGHT }}>
+            {items.map((item, index) => {
+              // aria-activedescendant must still resolve when the user scrolls
+              // away from the highlighted option with the pointer.
+              if (index !== highlight && (index < start || index >= start + VISIBLE_ROWS * 3)) {
+                return null;
+              }
+              return (
+                <Combobox.Item
+                  key={item.id}
+                  index={index}
+                  aria-posinset={index + 1}
+                  aria-setsize={items.length}
+                  style={{ height: ROW_HEIGHT, top: index * ROW_HEIGHT }}
+                  value={item}
+                  onPointerDownCapture={(event) => {
+                    // WebKit suppresses the tap's click if pointerdown is canceled.
+                    if (event.pointerType === "touch") event.preventBaseUIHandler();
+                  }}
+                  // Skipping pointerdown also skips Base UI's drag tracking. Only commit
+                  // on click so a tap's synthetic mouseup cannot fill the next slot.
+                  onMouseUp={(event) => event.preventBaseUIHandler()}
+                  className="absolute inset-x-0 flex cursor-pointer items-center gap-2 rounded-lg px-2 outline-none data-highlighted:bg-white/10 data-selected:text-blue-300"
+                >
+                  <span aria-hidden>
+                    <CommanderIcon
+                      id={item.id}
+                      alt={item.name}
+                      awakened
+                      className="size-10"
+                      sizes="40px"
+                    />
+                  </span>
+                  <span className="grow">{item.name}</span>
+                  <Combobox.ItemIndicator>
+                    <Check className="size-4" aria-hidden />
+                  </Combobox.ItemIndicator>
+                </Combobox.Item>
+              );
+            })}
           </div>
         </Combobox.List>
       </Combobox.Root>
-      <FilterActions cancel={cancel} onApply={() => apply(draft)} />
+      <FilterActions
+        cancel={cancel}
+        onApply={() => apply(draft)}
+        disabled={!!draft[primary.key] && draft[primary.key] === draft[secondary.key]}
+      />
     </>
   );
 }
