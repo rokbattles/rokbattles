@@ -35,7 +35,7 @@ pub(crate) struct ReportListItem {
     pub timeline: ReportTimeline,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportListParticipant {
     pub primary_commander_id: i64,

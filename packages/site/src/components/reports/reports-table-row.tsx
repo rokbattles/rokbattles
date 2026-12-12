@@ -1,16 +1,15 @@
 "use client";
 
-import { cn } from "cn";
-import { usePathname, useSearchParams } from "next/navigation";
-
+import { Link } from "@/components/ui/link";
 import { TableRow } from "@/components/ui/table";
-import { buildBattleReportHref } from "@/lib/account-reports-source";
+import { formatUtcDateTime } from "@/lib/datetime";
 import type { ReportsListItem } from "@/lib/types/reports-list";
 import ReportMapCell from "./report-map-cell";
 import ReportsTableCells from "./reports-table-cells";
 
 type ReportsTableRowProps = {
   report: ReportsListItem;
+  href: string;
   now: Date | null;
   onOpenOverview: (report: ReportsListItem) => void;
 };
@@ -26,17 +25,15 @@ function isPreviewableViewport() {
   );
 }
 
-export default function ReportsTableRow({ report, now, onOpenOverview }: ReportsTableRowProps) {
-  const searchParams = useSearchParams();
-  const pathname = usePathname();
-
-  const href = buildBattleReportHref(report.mailId, pathname, searchParams.toString());
-
+export default function ReportsTableRow({
+  report,
+  href,
+  now,
+  onOpenOverview,
+}: ReportsTableRowProps) {
   return (
     <TableRow
-      href={href}
-      title="View battle report"
-      className={cn("relative isolate", report.battles > 1 && "cursor-pointer")}
+      className="relative isolate hover:bg-white/2.5 focus-within:bg-white/2.5 [&>td:first-child]:static"
       onClickCapture={(event) => {
         if (report.battles <= 1 || !isPreviewableViewport()) {
           return;
@@ -56,7 +53,15 @@ export default function ReportsTableRow({ report, now, onOpenOverview }: Reports
         onOpenOverview(report);
       }}
     >
-      <ReportMapCell mapcode={report.kvkMapcode} banner={report.kvkBanner} />
+      <ReportMapCell mapcode={report.kvkMapcode} banner={report.kvkBanner}>
+        {/* One link spans the row. Avoid prefetching detail pages on every filter change. */}
+        <Link
+          href={href}
+          prefetch={false}
+          aria-label={`View battle report on ${report.kvkMapcode || "unknown map"}, ${formatUtcDateTime(report.timeStart)}`}
+          className="absolute inset-0 z-10 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+        />
+      </ReportMapCell>
       <ReportsTableCells report={report} now={now} />
     </TableRow>
   );

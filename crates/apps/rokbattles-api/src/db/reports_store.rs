@@ -2,9 +2,11 @@
 
 use mongodb::{
     Collection, IndexModel,
-    bson::{Bson, Document, doc},
+    bson::{Document, doc},
     options::IndexOptions,
 };
+
+use super::BattleListIndex;
 
 /// App ID used by the internal test client.
 pub const TEST_CLIENT_APP_ID: i64 = 10_088_010;
@@ -168,6 +170,7 @@ impl ReportsStore {
             IndexModel::builder()
                 .keys(doc! { "metadata.mail_time": -1 })
                 .build(),
+            // Ark history and NPC reward queries also need the unfiltered receiver timeline.
             IndexModel::builder()
                 .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
                 .build(),
@@ -240,34 +243,7 @@ impl ReportsStore {
                     "sender.commanders.secondary.id": 1,
                 })
                 .build(),
-            IndexModel::builder()
-                .keys(doc! { "opponents.commanders.primary.id": 1, "metadata.mail_time": -1 })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! { "opponents.commanders.secondary.id": 1, "metadata.mail_time": -1 })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "opponents.commanders.primary.id": 1,
-                    "opponents.commanders.secondary.id": 1,
-                    "opponents.player_id": 1,
-                    "metadata.mail_time": -1,
-                })
-                .build(),
-            // IndexModel::builder()
-            //     .keys(doc! {
-            //         "metadata.kvk": 1,
-            //         "opponents.commanders.primary.id": 1,
-            //         "opponents.commanders.secondary.id": 1,
-            //         "opponents.player_id": 1,
-            //     })
-            //     .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_role": 1, "metadata.mail_time": -1 })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.kvk": 1, "metadata.mail_time": -1 })
-                .build(),
+            // Combat Lab jobs explicitly hint both of these source indexes.
             IndexModel::builder()
                 .keys(doc! {
                     "metadata.mail_time": -1,
@@ -284,140 +260,20 @@ impl ReportsStore {
                 )
                 .build(),
             IndexModel::builder()
-                .keys(doc! { "metadata.mail_time": -1, "metadata.kvk": 1 })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "$and": [
-                                {
-                                    "opponents.player_id": { "$gt": 0 }
-                                },
-                                { "metadata.kvk": false },
-                                {
-                                    "$or": [
-                                        { "metadata.mail_role": { "$lt": "dungeon" } },
-                                        { "metadata.mail_role": { "$gt": "dungeon" } },
-                                    ]
-                                },
-                                {
-                                    "$or": [
-                                        { "sender.supreme_strife.battle_id": { "$in": [Bson::Null, Bson::String(String::new())] } },
-                                        { "sender.supreme_strife.team_id": { "$in": [Bson::Null, Bson::Int32(0), Bson::Int64(0)] } },
-                                    ]
-                                },
-                            ]
-                        })
-                        .build(),
-                )
-                .build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "metadata.mail_time": -1,
-                    "sender.supreme_strife.battle_id": 1,
-                })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "sender.supreme_strife.battle_id": { "$gt": "" },
-                            "sender.supreme_strife.team_id": { "$gt": 0 },
-                        })
-                        .build(),
-                )
-                .build(),
-            IndexModel::builder()
                 .keys(doc! {
                     "metadata.kvk": 1,
                     "sender.server_season": 1,
                     "metadata.mail_time": -1,
                 })
                 .build(),
-            // IndexModel::builder()
-            //     .keys(doc! {
-            //         "metadata.mail_role": 1,
-            //         "sender.session": 1,
-            //         "metadata.mail_time": -1,
-            //     })
-            //     .build(),
-            // IndexModel::builder()
-            //     .keys(doc! { "sender.rally": 1, "metadata.mail_time": -1 })
-            //     .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_time": -1, "sender.rally": 1 })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "sender.rally": true,
-                            "opponents.player_id": { "$gt": 0 },
-                        })
-                        .build(),
-                )
-                .build(),
-            IndexModel::builder()
-                .keys(doc! { "opponents.rally": 1, "metadata.mail_time": -1 })
-                .build(),
-            // IndexModel::builder()
-            //     .keys(doc! { "sender.alliance_building_id": 1, "metadata.mail_time": -1 })
-            //     .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_time": -1, "sender.alliance_building_id": 1 })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "sender.alliance_building_id": { "$gt": 0 },
-                            "opponents.player_id": { "$gt": 0 },
-                        })
-                        .build(),
-                )
-                .build(),
-            // IndexModel::builder()
-            //     .keys(doc! { "opponents.alliance_building_id": 1, "metadata.mail_time": -1 })
-            //     .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_time": -1, "opponents.alliance_building_id": 1 })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "opponents.alliance_building_id": { "$gt": 0 },
-                            "opponents.player_id": { "$gt": 0 },
-                        })
-                        .build(),
-                )
-                .build(),
-
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_time": -1, "sender.structure_id": 1 })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "opponents.player_id": { "$gt": 0 },
-                            "$or": [
-                                { "sender.alliance_building_id": { "$gt": 0 } },
-                                { "sender.structure_id": { "$gt": 0 } },
-                            ],
-                        })
-                        .build(),
-                )
-                .build(),
-
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_time": -1, "opponents.structure_id": 1 })
-                .options(
-                    IndexOptions::builder()
-                        .partial_filter_expression(doc! {
-                            "opponents.player_id": { "$gt": 0 },
-                            "$or": [
-                                { "opponents.alliance_building_id": { "$gt": 0 } },
-                                { "opponents.structure_id": { "$gt": 0 } },
-                            ],
-                        })
-                        .build(),
-                )
-                .build(),
         ];
 
         for model in models {
             self.mails_battle.create_index(model).await?;
         }
+
+        // Build the public feed indexes together so upgrades need one collection scan.
+        self.mails_battle.create_indexes(BattleListIndex::models()).await?;
 
         let duel_models = vec![
             IndexModel::builder()

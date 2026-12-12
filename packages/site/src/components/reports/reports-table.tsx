@@ -1,69 +1,78 @@
 "use client";
 
+import { cn } from "cn";
 import { useState } from "react";
 import ReportsTableHead from "@/components/reports/reports-table-head";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { Table, TableBody } from "@/components/ui/table";
-import { type ReportsScope, useReportsPage } from "@/hooks/use-reports-page";
-import type { ReportsBattleKind } from "@/lib/reports-query";
+import { useReportsPage } from "@/hooks/use-reports-page";
+import type { AccountReports } from "@/lib/reports-query";
 import type { ReportsListItem } from "@/lib/types/reports-list";
 import ReportsEmptyStateRow from "./reports-empty-state-row";
 import ReportsErrorRow from "./reports-error-row";
+import ReportsFilterBar from "./reports-filter-bar";
 import ReportsOverviewDrawer from "./reports-overview-drawer";
 import ReportsSkeletonRows from "./reports-skeleton-rows";
 import ReportsTableRow from "./reports-table-row";
 
 type ReportsTableProps = {
-  scope?: ReportsScope;
-  kind?: ReportsBattleKind;
-  skeletonCount?: number;
+  title: string;
+  account?: AccountReports;
 };
 
-export default function ReportsTable({
-  scope = "all",
-  kind,
-  skeletonCount = 10,
-}: ReportsTableProps = {}) {
+export default function ReportsTable({ title, account }: ReportsTableProps) {
   const {
     data,
     loadedAt,
     loading,
     error,
+    retry,
     nextAfter,
     previousBefore,
-    loadNextPage,
-    loadPreviousPage,
-  } = useReportsPage(scope, kind);
+    filters,
+    reportHref,
+    applyFilters,
+    changePage,
+  } = useReportsPage(account);
 
   const [overviewRow, setOverviewRow] = useState<ReportsListItem | null>(null);
 
-  const handleNextPage = async () => {
-    await loadNextPage();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const handlePreviousPage = async () => {
-    await loadPreviousPage();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
   return (
     <>
-      <Table className="mt-4 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]">
+      <ReportsFilterBar
+        title={title}
+        filters={filters}
+        apply={applyFilters}
+        personal={!!account}
+        loading={loading}
+      />
+      <Table
+        aria-busy={loading}
+        inert={loading && data.length > 0}
+        className={cn(
+          "@container transition-opacity aria-busy:opacity-50 [--gutter:--spacing(6)] lg:[--gutter:--spacing(10)]",
+          // Keep both commander pairs and their trade visible together on phones.
+          "@max-4xl:[&_table]:text-xs @max-4xl:[&_th]:min-w-0 @max-4xl:[&_tr>*]:px-1",
+          "@max-4xl:[&_tr>:first-child]:whitespace-normal @max-4xl:[&_[role=img]]:size-7",
+          "max-sm:[&_tr>:first-child]:pl-2 max-sm:[&_tr>:last-child]:pr-2 max-sm:[&_td]:before:max-w-[60vw]",
+          "@max-sm:[&_tr>*]:px-0.5 @max-sm:[&_tr>:last-child]:whitespace-normal @max-sm:[&_[role=img]]:size-6"
+        )}
+      >
         <ReportsTableHead resultLabel="Duration" />
         <TableBody>
           {data.map((report) => (
             <ReportsTableRow
               key={report.mailId}
               report={report}
+              href={reportHref(report.mailId)}
               now={loadedAt}
               onOpenOverview={setOverviewRow}
             />
           ))}
-          {loading && data.length === 0 ? <ReportsSkeletonRows count={skeletonCount} /> : null}
+          {loading && data.length === 0 ? <ReportsSkeletonRows /> : null}
           {!loading && !error && data.length === 0 ? <ReportsEmptyStateRow colSpan={7} /> : null}
-          {error ? <ReportsErrorRow colSpan={7} error={error} /> : null}
+          {error ? <ReportsErrorRow colSpan={7} error={error} retry={retry} /> : null}
         </TableBody>
       </Table>
       <Pagination className="mt-4">
@@ -71,7 +80,7 @@ export default function ReportsTable({
           <Button
             plain
             type="button"
-            onClick={() => void handlePreviousPage()}
+            onClick={() => changePage("previous")}
             disabled={!previousBefore || loading}
             aria-label="Previous page"
             autoComplete="off"
@@ -83,7 +92,7 @@ export default function ReportsTable({
           <Button
             plain
             type="button"
-            onClick={() => void handleNextPage()}
+            onClick={() => changePage("next")}
             disabled={!nextAfter || loading}
             aria-label="Next page"
             autoComplete="off"
@@ -92,7 +101,11 @@ export default function ReportsTable({
           </Button>
         </span>
       </Pagination>
-      <ReportsOverviewDrawer report={overviewRow} onClose={() => setOverviewRow(null)} />
+      <ReportsOverviewDrawer
+        report={overviewRow}
+        reportHref={overviewRow ? reportHref(overviewRow.mailId) : "#"}
+        onClose={() => setOverviewRow(null)}
+      />
     </>
   );
 }

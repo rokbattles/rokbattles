@@ -1,7 +1,7 @@
 //! Database helpers used by API routes.
 
 mod auth_store;
-
+mod battle_list_index;
 mod developer_apps_store;
 mod game_localization_store;
 mod game_query_store;
@@ -14,6 +14,7 @@ pub use auth_store::{
     ListedSessionRecord, MongoAuthStore, NewSessionRecord, OAuthStateRecord, SessionPlatform,
     SessionRecord, UserRecord,
 };
+pub(crate) use battle_list_index::{BattleListIndex, EarlyKvkSeason, home_roles, season_range};
 pub use developer_apps_store::DeveloperAppsStore;
 pub(crate) use developer_apps_store::{
     DEVELOPER_APPS_COLLECTION, DeveloperApp, DeveloperAppGeneralSettings, DeveloperAppSettings,
