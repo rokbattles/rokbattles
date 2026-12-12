@@ -215,20 +215,16 @@ pub(crate) fn parse_reports_request(
         return Err(ApiError::bad_request("Choose either side or specific sides for commanders"));
     }
 
-    let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?
-        .unwrap_or(ReportsFilterSide::None);
+    let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?;
     let garrison_side =
-        parse_filter_side(params.get("gs").map(String::as_str), "Invalid garrison side")?
-            .unwrap_or(ReportsFilterSide::None);
+        parse_filter_side(params.get("gs").map(String::as_str), "Invalid garrison side")?;
 
     if sides_overlap(rally_side, garrison_side) {
         return Err(ApiError::bad_request("Rally and garrison cannot overlap on the same side"));
     }
 
-    let garrison_building_type = parse_garrison_building_type(
-        params.get("gb").map(String::as_str),
-        "Invalid garrison building",
-    )?;
+    let garrison_building_type =
+        parse_garrison_building_type(params.get("gb").map(String::as_str))?;
 
     let open_field = match params.get("of").map(String::as_str) {
         Some("1") => true,
@@ -323,55 +319,32 @@ fn parse_filter_type(value: Option<&str>) -> Result<Option<ReportsFilterType>, A
 fn parse_filter_side(
     value: Option<&str>,
     error_message: &'static str,
-) -> Result<Option<ReportsFilterSide>, ApiError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-
-    let parsed = match value {
-        "none" => ReportsFilterSide::None,
-        "sender" => ReportsFilterSide::Sender,
-        "opponent" => ReportsFilterSide::Opponent,
-        "both" => ReportsFilterSide::Both,
-        _ => return Err(ApiError::bad_request(error_message)),
-    };
-
-    Ok(Some(parsed))
+) -> Result<ReportsFilterSide, ApiError> {
+    match value {
+        None | Some("none") => Ok(ReportsFilterSide::None),
+        Some("sender") => Ok(ReportsFilterSide::Sender),
+        Some("opponent") => Ok(ReportsFilterSide::Opponent),
+        Some("both") => Ok(ReportsFilterSide::Both),
+        _ => Err(ApiError::bad_request(error_message)),
+    }
 }
 
 fn parse_garrison_building_type(
     value: Option<&str>,
-    error_message: &'static str,
 ) -> Result<Option<ReportsGarrisonBuildingType>, ApiError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-
-    let parsed = match value {
-        "flag" => ReportsGarrisonBuildingType::Flag,
-        "fortress" => ReportsGarrisonBuildingType::Fortress,
-        "other" => ReportsGarrisonBuildingType::Other,
-        _ => return Err(ApiError::bad_request(error_message)),
-    };
-
-    Ok(Some(parsed))
+    match value {
+        None => Ok(None),
+        Some("flag") => Ok(Some(ReportsGarrisonBuildingType::Flag)),
+        Some("fortress") => Ok(Some(ReportsGarrisonBuildingType::Fortress)),
+        Some("other") => Ok(Some(ReportsGarrisonBuildingType::Other)),
+        _ => Err(ApiError::bad_request("Invalid garrison building")),
+    }
 }
 
 fn sides_overlap(a: ReportsFilterSide, b: ReportsFilterSide) -> bool {
-    (selection_has_side(a, ReportsFilterSide::Sender)
-        && selection_has_side(b, ReportsFilterSide::Sender))
-        || (selection_has_side(a, ReportsFilterSide::Opponent)
-            && selection_has_side(b, ReportsFilterSide::Opponent))
-}
-
-fn selection_has_side(selection: ReportsFilterSide, side: ReportsFilterSide) -> bool {
-    matches!(
-        (selection, side),
-        (ReportsFilterSide::Both, ReportsFilterSide::Sender)
-            | (ReportsFilterSide::Both, ReportsFilterSide::Opponent)
-            | (ReportsFilterSide::Sender, ReportsFilterSide::Sender)
-            | (ReportsFilterSide::Opponent, ReportsFilterSide::Opponent)
-    )
+    a != ReportsFilterSide::None
+        && b != ReportsFilterSide::None
+        && (a == b || a == ReportsFilterSide::Both || b == ReportsFilterSide::Both)
 }
 
 #[cfg(test)]

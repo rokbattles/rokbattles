@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use mongodb::bson::{Bson, Document};
 use rokbattles_bson::{nested_bool, nested_document, nested_i64, nested_str};
 use sha2::{Digest, Sha256};
@@ -99,9 +97,7 @@ pub(crate) fn build_report_dedupe_key(document: &Document) -> Option<String> {
     let start_timestamp = nested_i64(document, &["timeline", "start_timestamp"]).unwrap_or(0);
     let end_timestamp = nested_i64(document, &["timeline", "end_timestamp"]).unwrap_or(0);
 
-    let mut attack_ids = extract_opponents(document)
-        .into_iter()
-        .filter(|opponent| is_valid_opponent(opponent))
+    let mut attack_ids = player_opponents(document)
         .filter_map(extract_attack_id)
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>();
@@ -157,9 +153,8 @@ fn is_shared_combat_report(document: &Document) -> bool {
         return true;
     }
 
-    extract_opponents(document).into_iter().any(|opponent| {
-        is_valid_opponent(opponent)
-            && (nested_bool(opponent, &["rally"]) == Some(true) || has_garrison_field(opponent))
+    player_opponents(document).any(|opponent| {
+        nested_bool(opponent, &["rally"]) == Some(true) || has_garrison_field(opponent)
     })
 }
 
@@ -186,18 +181,13 @@ pub(super) fn map_matching_battle_list_document(
     let mail_id = nested_str(document, &["metadata", "mail_id"])?.to_string();
     let mail_time = nested_i64(document, &["metadata", "mail_time"])?;
 
-    let opponents = extract_opponents(document);
-    let valid_opponents = get_valid_sorted_opponents(&opponents);
-    // When a different opponent made this report match, show that march in
-    // the list. Counts, summaries and deduplication still use the whole report.
-    let preferred_opponent = match commanders {
-        Some(pair)
-            if !nested_document(document, &["sender"]).is_some_and(|s| matches_pair(s, pair)) =>
-        {
-            valid_opponents.iter().copied().find(|opponent| matches_pair(opponent, pair))?
-        }
-        _ => select_preferred_opponent(&valid_opponents)?,
-    };
+    let sender = nested_document(document, &["sender"]);
+    let opponents: Vec<_> = player_opponents(document).collect();
+    // Only restrict the displayed opponent when the sender did not match.
+    // Battle totals and deduplication still use all player marches.
+    let required_pair =
+        commanders.filter(|pair| !sender.is_some_and(|march| matches_pair(march, *pair)));
+    let preferred_opponent = select_preferred_opponent(&opponents, required_pair)?;
 
     let sender_summary = resolve_summary_entry(document, "sender", &opponents);
     let opponent_summary = resolve_summary_entry(document, "opponent", &opponents);
@@ -205,7 +195,7 @@ pub(super) fn map_matching_battle_list_document(
     let time_start = nested_i64(document, &["timeline", "start_timestamp"]).unwrap_or(mail_time);
     let time_end = nested_i64(document, &["timeline", "end_timestamp"]).unwrap_or(time_start);
 
-    let battles = i64::try_from(valid_opponents.len()).unwrap_or(i64::MAX);
+    let battles = i64::try_from(opponents.len()).unwrap_or(i64::MAX);
     let kill_count = opponent_summary.dead + opponent_summary.severely_wounded;
     let trade_percent =
         compute_trade_percent(sender_summary.kill_points, opponent_summary.kill_points);
@@ -217,68 +207,15 @@ pub(super) fn map_matching_battle_list_document(
         time_start,
         time_end,
 
-        sender: ReportListParticipant {
-            primary_commander_id: nested_i64(document, &["sender", "commanders", "primary", "id"])
-                .unwrap_or(0),
-            primary_commander_awakened: nested_bool(
-                document,
-                &["sender", "commanders", "primary", "awakened"],
-            ),
-            primary_commander_skins: map_commander_skins(nested_document(
-                document,
-                &["sender", "commanders", "primary", "skins"],
-            )),
-
-            secondary_commander_id: nested_i64(
-                document,
-                &["sender", "commanders", "secondary", "id"],
-            )
-            .unwrap_or(0),
-            secondary_commander_awakened: nested_bool(
-                document,
-                &["sender", "commanders", "secondary", "awakened"],
-            ),
-            secondary_commander_skins: map_commander_skins(nested_document(
-                document,
-                &["sender", "commanders", "secondary", "skins"],
-            )),
-        },
-
-        opponent: ReportListParticipant {
-            primary_commander_id: nested_i64(preferred_opponent, &["commanders", "primary", "id"])
-                .unwrap_or(0),
-            primary_commander_awakened: nested_bool(
-                preferred_opponent,
-                &["commanders", "primary", "awakened"],
-            ),
-            primary_commander_skins: map_commander_skins(nested_document(
-                preferred_opponent,
-                &["commanders", "primary", "skins"],
-            )),
-
-            secondary_commander_id: nested_i64(
-                preferred_opponent,
-                &["commanders", "secondary", "id"],
-            )
-            .unwrap_or(0),
-            secondary_commander_awakened: nested_bool(
-                preferred_opponent,
-                &["commanders", "secondary", "awakened"],
-            ),
-            secondary_commander_skins: map_commander_skins(nested_document(
-                preferred_opponent,
-                &["commanders", "secondary", "skins"],
-            )),
-        },
-
+        sender: sender.map(map_participant).unwrap_or_default(),
+        opponent: map_participant(preferred_opponent),
         battles,
         kill_count,
         trade_percent,
         summary: ReportSummary { sender: sender_summary, opponent: opponent_summary },
         timeline: ReportTimeline {
-            start_timestamp: nested_i64(document, &["timeline", "start_timestamp"])
-                .unwrap_or(time_start),
-            end_timestamp: nested_i64(document, &["timeline", "end_timestamp"]).unwrap_or(time_end),
+            start_timestamp: time_start,
+            end_timestamp: time_end,
             sampling: extract_timeline_samples(document),
         },
     };
@@ -290,7 +227,24 @@ pub(super) fn map_matching_battle_list_document(
     })
 }
 
-pub(crate) fn compute_trade_percent(sender_kill_points: i64, opponent_kill_points: i64) -> i64 {
+fn map_participant(march: &Document) -> ReportListParticipant {
+    ReportListParticipant {
+        primary_commander_id: nested_i64(march, &["commanders", "primary", "id"]).unwrap_or(0),
+        primary_commander_awakened: nested_bool(march, &["commanders", "primary", "awakened"]),
+        primary_commander_skins: map_commander_skins(nested_document(
+            march,
+            &["commanders", "primary", "skins"],
+        )),
+        secondary_commander_id: nested_i64(march, &["commanders", "secondary", "id"]).unwrap_or(0),
+        secondary_commander_awakened: nested_bool(march, &["commanders", "secondary", "awakened"]),
+        secondary_commander_skins: map_commander_skins(nested_document(
+            march,
+            &["commanders", "secondary", "skins"],
+        )),
+    }
+}
+
+fn compute_trade_percent(sender_kill_points: i64, opponent_kill_points: i64) -> i64 {
     if sender_kill_points == opponent_kill_points {
         return 100;
     }
@@ -302,14 +256,14 @@ pub(crate) fn compute_trade_percent(sender_kill_points: i64, opponent_kill_point
     ((sender_kill_points as f64 / opponent_kill_points as f64) * 100.0).round() as i64
 }
 
-fn extract_opponents(document: &Document) -> Vec<&Document> {
+fn player_opponents(document: &Document) -> impl Iterator<Item = &Document> {
     document
         .get_array("opponents")
         .ok()
         .into_iter()
         .flatten()
         .filter_map(Bson::as_document)
-        .collect()
+        .filter(|opponent| nested_i64(opponent, &["player_id"]).is_some_and(|id| id > 0))
 }
 
 fn extract_attack_id(opponent: &Document) -> Option<String> {
@@ -324,44 +278,22 @@ fn extract_attack_id(opponent: &Document) -> Option<String> {
     })
 }
 
-fn get_valid_sorted_opponents<'a>(opponents: &'a [&Document]) -> Vec<&'a Document> {
-    let mut valid = opponents
+fn select_preferred_opponent<'a>(
+    opponents: &[&'a Document],
+    required_pair: Option<CommanderPair>,
+) -> Option<&'a Document> {
+    // A single minimum preserves the original order for ties without sorting the whole battle.
+    opponents
         .iter()
         .copied()
-        .filter(|opponent| is_valid_opponent(opponent))
-        .collect::<Vec<_>>();
-
-    valid.sort_by(|a, b| {
-        let a_tick = nested_i64(a, &["start_tick"]).unwrap_or(0);
-        let b_tick = nested_i64(b, &["start_tick"]).unwrap_or(0);
-        match a_tick.cmp(&b_tick) {
-            Ordering::Equal => {
-                let a_player = nested_i64(a, &["player_id"]).unwrap_or(0);
-                let b_player = nested_i64(b, &["player_id"]).unwrap_or(0);
-                a_player.cmp(&b_player)
-            }
-            order => order,
-        }
-    });
-
-    valid
-}
-
-fn is_valid_opponent(opponent: &Document) -> bool {
-    let player_id = nested_i64(opponent, &["player_id"]).unwrap_or(0);
-    player_id > 0
-}
-
-fn select_preferred_opponent<'a>(opponents: &'a [&Document]) -> Option<&'a Document> {
-    for opponent in opponents {
-        if has_non_null_field(opponent, "alliance_building_id")
-            || has_non_null_field(opponent, "structure_id")
-        {
-            return Some(opponent);
-        }
-    }
-
-    opponents.first().copied()
+        .filter(|opponent| required_pair.is_none_or(|pair| matches_pair(opponent, pair)))
+        .min_by_key(|opponent| {
+            (
+                required_pair.is_none() && !has_garrison_field(opponent),
+                nested_i64(opponent, &["start_tick"]).unwrap_or(0),
+                nested_i64(opponent, &["player_id"]).unwrap_or(0),
+            )
+        })
 }
 
 fn has_non_null_field(document: &Document, key: &str) -> bool {
@@ -373,54 +305,24 @@ fn resolve_summary_entry(
     side: &str,
     opponents: &[&Document],
 ) -> ReportSummaryEntry {
-    let fallback = build_fallback_summary(side, opponents);
     let source = nested_document(document, &["summary", side]);
-
-    ReportSummaryEntry {
-        troop_units: source
-            .and_then(|value| nested_i64(value, &["troop_units"]))
-            .unwrap_or(fallback.troop_units),
-        dead: source.and_then(|value| nested_i64(value, &["dead"])).unwrap_or(fallback.dead),
-        severely_wounded: source
-            .and_then(|value| nested_i64(value, &["severely_wounded"]))
-            .unwrap_or(fallback.severely_wounded),
-        slightly_wounded: source
-            .and_then(|value| nested_i64(value, &["slightly_wounded"]))
-            .unwrap_or(fallback.slightly_wounded),
-        remaining: source
-            .and_then(|value| nested_i64(value, &["remaining"]))
-            .unwrap_or(fallback.remaining),
-        kill_points: source
-            .and_then(|value| nested_i64(value, &["kill_points"]))
-            .unwrap_or(fallback.kill_points),
-    }
-}
-
-fn build_fallback_summary(side: &str, opponents: &[&Document]) -> ReportSummaryEntry {
-    let mut summary = ReportSummaryEntry {
-        troop_units: 0,
-        dead: 0,
-        severely_wounded: 0,
-        slightly_wounded: 0,
-        remaining: 0,
-        kill_points: 0,
+    // Older reports can omit individual fields. Sum just the missing values.
+    let total = |field: &str| {
+        source.and_then(|summary| nested_i64(summary, &[field])).unwrap_or_else(|| {
+            opponents
+                .iter()
+                .filter_map(|opponent| nested_i64(opponent, &["battle_results", side, field]))
+                .sum()
+        })
     };
-
-    for opponent in opponents.iter().filter(|opponent| is_valid_opponent(opponent)) {
-        summary.troop_units +=
-            nested_i64(opponent, &["battle_results", side, "troop_units"]).unwrap_or(0);
-        summary.dead += nested_i64(opponent, &["battle_results", side, "dead"]).unwrap_or(0);
-        summary.severely_wounded +=
-            nested_i64(opponent, &["battle_results", side, "severely_wounded"]).unwrap_or(0);
-        summary.slightly_wounded +=
-            nested_i64(opponent, &["battle_results", side, "slightly_wounded"]).unwrap_or(0);
-        summary.remaining +=
-            nested_i64(opponent, &["battle_results", side, "remaining"]).unwrap_or(0);
-        summary.kill_points +=
-            nested_i64(opponent, &["battle_results", side, "kill_points"]).unwrap_or(0);
+    ReportSummaryEntry {
+        troop_units: total("troop_units"),
+        dead: total("dead"),
+        severely_wounded: total("severely_wounded"),
+        slightly_wounded: total("slightly_wounded"),
+        remaining: total("remaining"),
+        kill_points: total("kill_points"),
     }
-
-    summary
 }
 
 fn extract_timeline_samples(document: &Document) -> Vec<TimelineSample> {
@@ -762,8 +664,43 @@ mod tests {
         ];
 
         let opponent_refs = opponents.iter().collect::<Vec<_>>();
-        let preferred = select_preferred_opponent(&opponent_refs).expect("preferred opponent");
+        let preferred =
+            select_preferred_opponent(&opponent_refs, None).expect("preferred opponent");
         assert_eq!(nested_i64(preferred, &["player_id"]), Some(101));
+    }
+
+    #[test]
+    fn matching_opponents_use_tick_then_player_id_then_report_order() {
+        let document = doc! {
+            "metadata": { "mail_id": "order", "mail_time": 99 },
+            "opponents": [
+                { "player_id": 1, "start_tick": 3, "structure_id": 9, "commanders": { "primary": { "id": 8 } } },
+                { "player_id": 3, "start_tick": 2, "commanders": { "primary": { "id": 8 } } },
+                { "player_id": 2, "start_tick": 2, "commanders": { "primary": { "id": 8 }, "secondary": { "id": 9 } } },
+                { "player_id": 2, "start_tick": 2, "commanders": { "primary": { "id": 8 }, "secondary": { "id": 10 } } },
+            ]
+        };
+        let pair = CommanderPair { primary: Some(8), secondary: None };
+        let row = map_matching_battle_list_document(&document, Some(pair)).unwrap();
+        assert_eq!(row.item.opponent.secondary_commander_id, 9);
+        assert_eq!(row.item.sender.primary_commander_id, 0);
+        assert_eq!(row.item.timeline.start_timestamp, 99);
+        assert_eq!(row.item.timeline.end_timestamp, 99);
+    }
+
+    #[test]
+    fn stored_zero_counts_take_precedence_over_fallback_totals() {
+        let document = doc! {
+            "metadata": { "mail_id": "mixed", "mail_time": 123 },
+            "summary": { "opponent": { "dead": 0 } },
+            "opponents": [
+                { "player_id": 1, "battle_results": { "opponent": { "dead": 9, "severely_wounded": 5 } } },
+                { "player_id": 2, "battle_results": { "opponent": { "dead": 8, "severely_wounded": 7 } } },
+            ]
+        };
+        let row = map_battle_list_document(&document).unwrap();
+        assert_eq!(row.item.summary.opponent.dead, 0);
+        assert_eq!(row.item.kill_count, 12);
     }
 
     #[test]
@@ -797,8 +734,11 @@ mod tests {
             },
         ];
 
-        let opponent_refs = opponents.iter().collect::<Vec<_>>();
-        let summary = build_fallback_summary("opponent", &opponent_refs);
+        let document = doc! {
+            "metadata": { "mail_id": "partial", "mail_time": 99 },
+            "opponents": opponents.to_vec(),
+        };
+        let summary = map_battle_list_document(&document).unwrap().item.summary.opponent;
         assert_eq!(summary.troop_units, 10);
         assert_eq!(summary.dead, 20);
         assert_eq!(summary.severely_wounded, 30);
