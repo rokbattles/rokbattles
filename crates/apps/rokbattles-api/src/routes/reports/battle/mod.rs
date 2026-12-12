@@ -22,6 +22,7 @@ use self::{
     query::{ReportsFilterSide, ReportsFilterType, ReportsRequest, parse_reports_request},
     types::{ReportByIdResponse, ReportRowWithCursor, ReportsResponse},
 };
+use super::{FETCH_LIMIT, PAGE_SIZE};
 use crate::{
     error::ApiError,
     routes::{
@@ -41,8 +42,6 @@ mod stratagems;
 mod structure_override;
 pub(crate) mod types;
 
-const PAGE_SIZE: usize = 100;
-const FETCH_LIMIT: i64 = PAGE_SIZE as i64 + 1;
 // 1 month
 const REPORT_DETAIL_CACHE_CONTROL: &str = "public, max-age=2592000";
 

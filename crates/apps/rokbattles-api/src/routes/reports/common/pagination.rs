@@ -66,17 +66,28 @@ where
 #[cfg(test)]
 mod tests {
     use super::{CursorPage, paginate_cursor_rows};
+    use crate::routes::reports::{FETCH_LIMIT, PAGE_SIZE};
 
     #[test]
     fn paginates_initial_page_without_cursors() {
-        let rows = vec![10_i64, 9, 8];
+        let rows = (1..=25).rev().collect::<Vec<_>>();
 
-        let page = paginate_cursor_rows(rows, 3, 3, None, None, |value| *value);
+        let page =
+            paginate_cursor_rows(rows.clone(), rows.len(), PAGE_SIZE, None, None, |value| *value);
 
-        assert_eq!(
-            page,
-            CursorPage { items: vec![10, 9, 8], next_after: None, previous_before: None }
-        );
+        assert_eq!(page, CursorPage { items: rows, next_after: None, previous_before: None });
+    }
+
+    #[test]
+    fn report_page_uses_the_26th_row_only_to_detect_more_results() {
+        let rows = (1..=FETCH_LIMIT).rev().collect::<Vec<_>>();
+        let fetched = rows.len();
+
+        let page = paginate_cursor_rows(rows, fetched, PAGE_SIZE, None, None, |value| *value);
+
+        assert_eq!(page.items, (2..=26).rev().collect::<Vec<_>>());
+        assert_eq!(page.next_after.as_deref(), Some("2"));
+        assert_eq!(page.previous_before, None);
     }
 
     #[test]
