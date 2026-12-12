@@ -2,6 +2,10 @@ export type ArenaResult<T> =
   | { data: T; loadedAt: Date; error: null }
   | { data: null; loadedAt: null; error: string };
 
+export function accountArenaEndpoint(governorId: number) {
+  return `/proxy/v1/me/governors/${governorId}/reports/duelbattle2`;
+}
+
 export async function loadArenaReports<T>(
   url: string,
   signal: AbortSignal

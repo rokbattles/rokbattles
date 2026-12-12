@@ -1,28 +1,29 @@
 "use client";
 
+import { use } from "react";
 import ReportsTableHead from "@/components/reports/reports-table-head";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { Table, TableBody } from "@/components/ui/table";
-import { useAccountOlympianArenaEndpoint } from "@/hooks/use-account-olympian-arena-endpoint";
 import { useOlympianArenaDuels } from "@/hooks/use-olympian-arena-duels";
+import { GovernorContext } from "@/providers/governor-context";
 import ReportsEmptyStateRow from "../reports/reports-empty-state-row";
 import ReportsErrorRow from "../reports/reports-error-row";
 import ReportsSkeletonRows from "../reports/reports-skeleton-rows";
 import OlympianArenaRow from "./olympian-arena-row";
 
 type OlympianArenaTableProps = {
-  endpoint?: string;
+  governorId?: number;
   skeletonCount?: number;
 };
 
 export function AccountOlympianArenaTable() {
-  const endpoint = useAccountOlympianArenaEndpoint();
-  return endpoint ? <OlympianArenaTable endpoint={endpoint} /> : null;
+  const governorId = use(GovernorContext)?.activeGovernor?.governorId;
+  return governorId == null ? null : <OlympianArenaTable governorId={governorId} />;
 }
 
 export default function OlympianArenaTable({
-  endpoint,
+  governorId,
   skeletonCount = 10,
 }: OlympianArenaTableProps) {
   const {
@@ -35,7 +36,7 @@ export default function OlympianArenaTable({
     previousBefore,
     loadNextPage,
     loadPreviousPage,
-  } = useOlympianArenaDuels(endpoint);
+  } = useOlympianArenaDuels(governorId);
 
   const handleNextPage = async () => {
     await loadNextPage();
@@ -58,7 +59,7 @@ export default function OlympianArenaTable({
               duel={duel}
               now={loadedAt}
               href={
-                endpoint
+                governorId != null
                   ? `/account/olympian-arena/${duel.duelId}${pageQuery}`
                   : `/olympian-arena/${duel.duelId}`
               }

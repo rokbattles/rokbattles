@@ -1,8 +1,8 @@
 "use client";
 
-import { createSerializer, parseAsString, useQueryStates } from "nuqs";
-import { useEffect, useRef, useState } from "react";
-import { type ArenaResult, loadArenaReports } from "@/lib/olympian-arena-api";
+import { createSerializer, parseAsInteger, parseAsString, useQueryStates } from "nuqs";
+import { useEffect, useState } from "react";
+import { type ArenaResult, accountArenaEndpoint, loadArenaReports } from "@/lib/olympian-arena-api";
 
 export type OlympianArenaParticipant = {
   primaryCommanderId: number | null;
@@ -37,25 +37,27 @@ type DuelPage = ArenaResult<OlympianArenaApiResponse> & {
   query: string;
 };
 
-const cursorParams = { after: parseAsString, before: parseAsString };
+const cursorParams = {
+  after: parseAsString,
+  before: parseAsString,
+  cursorGovernor: parseAsInteger,
+};
 const serializeCursor = createSerializer(cursorParams);
 
-export function useOlympianArenaDuels(endpoint = "/proxy/v1/reports/duelbattle2") {
-  const [{ after, before }, setCursor] = useQueryStates(cursorParams);
-  const query = serializeCursor(before ? { before } : { after });
-  const previousEndpoint = useRef(endpoint);
+export function useOlympianArenaDuels(governorId?: number) {
+  const endpoint =
+    governorId == null ? "/proxy/v1/reports/duelbattle2" : accountArenaEndpoint(governorId);
+  const [{ after, before, cursorGovernor }, setCursor] = useQueryStates(cursorParams);
+  const staleCursor = governorId != null && cursorGovernor != null && cursorGovernor !== governorId;
+  const query = staleCursor ? "" : serializeCursor(before ? { before } : { after });
   const [page, setPage] = useState<DuelPage | null>(null);
 
   useEffect(() => {
-    // A cursor belongs to the governor whose duels supplied it.
-    if (previousEndpoint.current !== endpoint) {
-      previousEndpoint.current = endpoint;
-      if (query) {
-        void setCursor(null);
-        return;
-      }
-    }
+    // Browser Back can restore another governor's cursor after switching on a duel.
+    if (staleCursor) void setCursor(null);
+  }, [staleCursor, setCursor]);
 
+  useEffect(() => {
     const controller = new AbortController();
     void loadArenaReports<OlympianArenaApiResponse>(`${endpoint}${query}`, controller.signal).then(
       (result) => {
@@ -63,7 +65,7 @@ export function useOlympianArenaDuels(endpoint = "/proxy/v1/reports/duelbattle2"
       }
     );
     return () => controller.abort();
-  }, [endpoint, query, setCursor]);
+  }, [endpoint, query]);
 
   const current = page?.endpoint === endpoint ? page : null;
   const loading = current?.query !== query;
@@ -74,7 +76,7 @@ export function useOlympianArenaDuels(endpoint = "/proxy/v1/reports/duelbattle2"
     if (loading || (!after && !before)) return;
 
     try {
-      await setCursor({ after, before });
+      await setCursor({ after, before, cursorGovernor: governorId ?? null });
     } catch (err) {
       const error = err instanceof Error ? err.message : "Failed to change page";
       setPage({ endpoint, query, data: null, loadedAt: null, error });
@@ -83,7 +85,7 @@ export function useOlympianArenaDuels(endpoint = "/proxy/v1/reports/duelbattle2"
 
   return {
     data: current?.data?.items ?? [],
-    pageQuery: current?.query ?? "",
+    pageQuery: current?.query ? serializeCursor(current.query, { cursorGovernor: governorId }) : "",
     loadedAt: current?.loadedAt ?? null,
     loading,
     error: current?.error ?? null,

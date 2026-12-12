@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { DuelEmptyState } from "@/components/olympian-arena/duel-empty-state";
 import { DuelErrorState } from "@/components/olympian-arena/duel-error-state";
 import { DuelLoadingState } from "@/components/olympian-arena/duel-loading-state";
@@ -8,27 +8,29 @@ import DuelReportEntryCard from "@/components/olympian-arena/duel-report-entry-c
 import { Button } from "@/components/ui/button";
 import { Divider } from "@/components/ui/divider";
 import { Heading } from "@/components/ui/heading";
-import { useAccountOlympianArenaEndpoint } from "@/hooks/use-account-olympian-arena-endpoint";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useOlympianArenaDuel } from "@/hooks/use-olympian-arena-duel";
+import { GovernorContext } from "@/providers/governor-context";
 
 export type DuelReportViewProps = {
   duelId: string;
-  endpoint?: string;
+  governorId?: number;
 };
 
 export function AccountDuelReportView({ duelId }: { duelId: string }) {
-  const endpoint = useAccountOlympianArenaEndpoint();
-  return endpoint ? <DuelReportView key={endpoint} duelId={duelId} endpoint={endpoint} /> : null;
+  const governorId = use(GovernorContext)?.activeGovernor?.governorId;
+  return governorId == null ? null : (
+    <DuelReportView key={governorId} duelId={duelId} governorId={governorId} />
+  );
 }
 
-export default function DuelReportView({ duelId, endpoint }: DuelReportViewProps) {
+export default function DuelReportView({ duelId, governorId }: DuelReportViewProps) {
   const normalizedId = duelId?.trim() ?? "";
   const parsedId = Number(normalizedId);
   const duelIdValue = Number.isFinite(parsedId) ? parsedId : null;
   const hasValidId = duelIdValue != null;
 
-  const { data, loading, error } = useOlympianArenaDuel(duelIdValue, endpoint);
+  const { data, loading, error } = useOlympianArenaDuel(duelIdValue, governorId);
   const [copiedText, copy] = useCopyToClipboard();
   const [isCopied, setIsCopied] = useState(false);
   const resetTimerRef = useRef<number>(null);
@@ -66,7 +68,7 @@ export default function DuelReportView({ duelId, endpoint }: DuelReportViewProps
         <Heading>Duel Report</Heading>
         <Button
           className="-my-0.5"
-          disabled={isCopied || !hasValidId || (endpoint != null && entries.length === 0)}
+          disabled={isCopied || !hasValidId || (governorId != null && entries.length === 0)}
           onClick={handleShare}
         >
           {isCopied ? "Copied" : "Share"}
