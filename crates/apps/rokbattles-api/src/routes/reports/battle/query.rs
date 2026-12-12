@@ -389,6 +389,18 @@ mod tests {
         ]))
         .expect("parsed request");
         assert_eq!(parsed.rally_side, ReportsFilterSide::Sender);
+        assert_eq!(parsed.garrison_side, ReportsFilterSide::None);
+    }
+
+    #[test]
+    fn rejects_unknown_role_sides_and_building_types() {
+        for key in ["rs", "gs", "gb"] {
+            let params = FxHashMap::from_iter([(key.to_owned(), "invalid".to_owned())]);
+            assert!(
+                matches!(parse_reports_request(&params), Err(ApiError::BadRequest(_))),
+                "{key}"
+            );
+        }
     }
 
     #[test]
@@ -434,12 +446,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_overlapping_sides() {
-        let result = parse_reports_request(&FxHashMap::from_iter([
-            ("rs".to_string(), "both".to_string()),
-            ("gs".to_string(), "sender".to_string()),
-        ]));
-        result.expect_err("input should be rejected");
+    fn rally_and_garrison_must_be_on_opposite_sides() {
+        for rally in ["sender", "opponent", "both"] {
+            for garrison in ["sender", "opponent", "both"] {
+                let params = FxHashMap::from_iter([
+                    ("rs".to_owned(), rally.to_owned()),
+                    ("gs".to_owned(), garrison.to_owned()),
+                ]);
+                let opposite =
+                    matches!((rally, garrison), ("sender", "opponent") | ("opponent", "sender"));
+                assert_eq!(
+                    parse_reports_request(&params).is_ok(),
+                    opposite,
+                    "{rally} / {garrison}"
+                );
+            }
+        }
     }
 
     #[test]
