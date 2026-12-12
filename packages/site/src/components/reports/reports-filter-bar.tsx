@@ -19,6 +19,7 @@ type ReportsFilterBarProps = {
   filters: ReportFilters;
   apply: (changes: Partial<ReportFilters> | null) => void;
   personal: boolean;
+  arena: boolean;
   loading: boolean;
 };
 
@@ -34,6 +35,7 @@ export default function ReportsFilterBar({
   filters,
   apply: update,
   personal,
+  arena,
   loading,
 }: ReportsFilterBarProps) {
   const group = useRef<HTMLDivElement>(null);
@@ -57,23 +59,26 @@ export default function ReportsFilterBar({
       <div
         ref={group}
         role="group"
-        aria-label="Filter battle reports"
+        aria-label={arena ? "Filter Olympian Arena reports" : "Filter battle reports"}
         className="@container/filters mt-3 grid grid-cols-2 items-stretch gap-2.5 sm:flex sm:flex-wrap"
       >
         {!personal ? (
           <GovernorFilter key={governorReset} playerId={playerId} apply={update} />
         ) : null}
-        <FilterPopover
-          title="Battle type"
-          label={typeLabel || "Battle type"}
-          icon={MapIcon}
-          selection={typeLabel}
-          remove={{ type: null, subtype: null }}
-          filters={filters}
-          apply={apply}
-          editor={BattleTypeEditor}
-        />
-        {!personal &&
+        {!arena && (
+          <FilterPopover
+            title="Battle type"
+            label={typeLabel || "Battle type"}
+            icon={MapIcon}
+            selection={typeLabel}
+            remove={{ type: null, subtype: null }}
+            filters={filters}
+            apply={apply}
+            editor={BattleTypeEditor}
+          />
+        )}
+        {!arena &&
+          !personal &&
           (roles.length ? roles : [null]).map((role, index) => (
             <FilterPopover
               key={index === 0 ? "role" : "second-role"}
@@ -95,8 +100,9 @@ export default function ReportsFilterBar({
           selection={
             selected.length ? (
               <span className="flex min-w-0 items-center gap-2.5 divide-x divide-white/20">
-                {selected.map((slot) => (
+                {selected.map((slot, index) => (
                   <span key={slot.key} className="min-w-0 not-last:pr-2.5">
+                    {index > 0 ? " " : null}
                     <CommanderSelection slot={slot} id={filters[slot.key]} />
                   </span>
                 ))}

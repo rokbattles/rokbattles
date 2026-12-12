@@ -203,7 +203,7 @@ export function GovernorFilter({
         onKeyDown={(event) => {
           if (event.key === "Escape") setDraft(null);
         }}
-        className="h-full min-w-0 grow bg-transparent px-2 text-base font-medium text-white tabular-nums outline-none placeholder:text-[13px] placeholder:text-zinc-300 aria-invalid:pb-4 sm:text-sm sm:placeholder:text-sm"
+        className="min-w-0 grow self-stretch bg-transparent px-2 text-base font-medium text-white tabular-nums outline-none placeholder:text-[13px] placeholder:text-zinc-300 aria-invalid:pb-4 sm:text-sm sm:placeholder:text-sm"
       />
       <GovernorAction
         playerId={playerId}

@@ -317,6 +317,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn personal_arena_routes_authenticate_before_validating_the_governor() {
+        let fixture = Fixture::new().await;
+        for path in
+            ["/v1/me/governors/0/reports/duelbattle2", "/v1/me/governors/0/reports/duelbattle2/42"]
+        {
+            let anonymous = fixture.call(Method::GET, path, &[], String::new()).await;
+            assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(anonymous.headers()[header::CACHE_CONTROL], "no-store");
+
+            let signed_in =
+                fixture.call(Method::GET, path, &[("cookie", "sid=alice")], String::new()).await;
+            assert_eq!(signed_in.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(signed_in.headers()[header::CACHE_CONTROL], "no-store");
+        }
+    }
+
+    #[tokio::test]
+    async fn arena_routes_do_not_expose_or_publicly_cache_storage_errors() {
+        let fixture = Fixture::new().await;
+        // Make claim checks and public reads fail immediately without a MongoDB server.
+        let collection = fixture.state.reports_store.duelbattle2_collection();
+        collection.client().clone().shutdown().await;
+
+        let session = [("cookie", "sid=alice")];
+        for (path, headers) in [
+            ("/v1/me/governors/123/reports/duelbattle2", session.as_slice()),
+            ("/v1/me/governors/123/reports/duelbattle2/42", &session),
+            ("/v1/reports/duelbattle2", &[]),
+            ("/v1/report/duelbattle2/42", &[]),
+        ] {
+            let response = fixture.call(Method::GET, path, headers, String::new()).await;
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+            let cache = response.headers().get(header::CACHE_CONTROL);
+            assert!(cache.is_none_or(|value| value == "no-store"), "{path}");
+            assert_eq!(body(response).await, json!({ "error": "internal-server-error" }));
+        }
+    }
+
+    #[tokio::test]
     async fn share_routes_require_the_bind_write_scope_for_app_tokens() {
         let fixture = Fixture::new().await;
 

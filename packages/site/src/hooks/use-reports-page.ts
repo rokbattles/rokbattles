@@ -1,77 +1,81 @@
 "use client";
 
-import { usePathname, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useQueryStates } from "nuqs";
 import { useEffect, useRef, useState } from "react";
-import { battleReportLinks } from "@/lib/account-reports-source";
 import { reportUrlKeys } from "@/lib/report-url-keys";
 import {
-  type AccountReports,
-  buildReportsQueryParams,
   loadReportPage,
   normalizeReportFilters,
   type ReportFilters,
+  type ReportsSource,
+  reportPageUrl,
   reportParsers,
   serializeReportLocation,
 } from "@/lib/reports-query";
 import type { ReportsListResponse } from "@/lib/types/reports-list";
 
-type Page = {
-  query: string;
+type Page<Row> = {
+  url: string;
   receiver?: number;
   search?: string;
-  response?: ReportsListResponse;
+  response?: ReportsListResponse<Row>;
   loadedAt?: Date;
   error?: string;
 };
 
-export function useReportsPage(account?: AccountReports) {
+export function useReportsPage<Row>(source?: ReportsSource) {
   const [location, setParams] = useQueryStates(reportParsers, {
     urlKeys: reportUrlKeys,
     history: "push",
   });
-  // History writes can lag behind the displayed results, especially in Safari.
-  // Keep unrelated query parameters while linking to the active filters immediately.
-  const search = serializeReportLocation(useSearchParams(), location);
-  const { before, after, ...params } = location;
-  const filters = normalizeReportFilters(params, account);
-  const receiver = account?.governorId;
+  const { before, after, cursorGovernor, ...params } = location;
+  const filters = normalizeReportFilters(params, source);
+  const arena = source?.kind === "arena";
+  const receiver = source?.governorId;
   const previousReceiver = useRef(receiver);
-  const query = buildReportsQueryParams(filters, before, after, account);
-  const [page, setPage] = useState<Page | null>(null);
+  const url = reportPageUrl(filters, before, after, source);
+  const [page, setPage] = useState<Page<Row> | null>(null);
   const currentPage = page?.receiver === receiver ? page : null;
-  const loading = currentPage?.query !== query;
-  // Leave the old links alone while their replacement is in flight.
-  const reportHref = battleReportLinks(
-    usePathname(),
-    loading ? (currentPage?.search ?? search) : search
-  );
+  const loading = currentPage?.url !== url;
+
+  // History writes can lag behind the displayed results, especially in Safari.
+  const searchParams = useSearchParams();
+  const search = arena
+    ? serializeReportLocation({
+        ...filters,
+        before,
+        after: before ? null : after,
+        cursorGovernor: before || after ? receiver : null,
+      })
+    : serializeReportLocation(searchParams, location);
 
   useEffect(() => {
-    // A governor switch happens outside the filter bar. Never reuse another governor's cursor.
-    if (previousReceiver.current !== receiver) {
-      previousReceiver.current = receiver;
-      if (before || after) {
-        void setParams({ before: null, after: null }, { history: "replace" });
-        return;
-      }
+    // Back can also restore a previous governor's cursor after switching on a duel.
+    const staleCursor =
+      arena && receiver != null && cursorGovernor != null && cursorGovernor !== receiver;
+    const switched = previousReceiver.current !== receiver;
+    previousReceiver.current = receiver;
+    if (staleCursor || (switched && (before || after))) {
+      void setParams({ before: null, after: null, cursorGovernor: null }, { history: "replace" });
+      return;
     }
 
     if (!loading) return;
 
     const controller = new AbortController();
     const { signal } = controller;
-    void loadReportPage(query, signal)
+    void loadReportPage<Row>(url, signal)
       .then((response) => {
-        if (!signal.aborted) setPage({ query, receiver, search, response, loadedAt: new Date() });
+        if (!signal.aborted) setPage({ url, receiver, search, response, loadedAt: new Date() });
       })
       .catch(() => {
         if (!signal.aborted) {
-          setPage({ query, receiver, error: "Could not load reports. Please try again." });
+          setPage({ url, receiver, error: "Could not load reports. Please try again." });
         }
       });
     return () => controller.abort();
-  }, [after, before, loading, query, receiver, search, setParams]);
+  }, [after, arena, before, cursorGovernor, loading, receiver, search, setParams, url]);
 
   function retry() {
     setPage(null);
@@ -82,9 +86,10 @@ export function useReportsPage(account?: AccountReports) {
     void setParams(
       changes
         ? {
-            ...normalizeReportFilters({ ...filters, ...changes }, account),
+            ...normalizeReportFilters({ ...filters, ...changes }, source),
             before: null,
             after: null,
+            cursorGovernor: null,
           }
         : null
     );
@@ -98,13 +103,16 @@ export function useReportsPage(account?: AccountReports) {
     void setParams({
       before: direction === "previous" ? cursor : null,
       after: direction === "next" ? cursor : null,
+      cursorGovernor: arena ? (receiver ?? null) : null,
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   return {
     filters,
-    reportHref,
+    arena,
+    personal: receiver != null,
+    search: loading ? (currentPage?.search ?? search) : search,
     applyFilters,
     data,
     loadedAt: currentPage?.loadedAt ?? null,

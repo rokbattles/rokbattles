@@ -693,25 +693,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trading_post_rejects_bearer_tokens_without_governor_data_read() {
+    async fn governor_data_routes_reject_bearer_tokens_without_governor_data_read() {
         let fixture = Fixture::new().await;
         let issued = issue_pair(&fixture).await;
         let bearer = format!("Bearer {}", claim(&issued, "access_token"));
         let user_agent = format!("ROKBattles/{}", fixture.id);
 
-        let response = fixture
-            .call(
-                Method::GET,
-                "/v1/me/governors/0/resources/carriage",
-                &[("authorization", &bearer), ("user-agent", &user_agent), ("cookie", "sid=alice")],
-                String::new(),
-            )
-            .await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            response.headers().get(header::WWW_AUTHENTICATE).expect("bearer challenge"),
-            "Bearer error=\"insufficient_scope\""
-        );
+        for path in [
+            "/v1/me/governors/0/resources/carriage",
+            "/v1/me/governors/0/reports/duelbattle2",
+            "/v1/me/governors/0/reports/duelbattle2/42",
+        ] {
+            let response = fixture
+                .call(
+                    Method::GET,
+                    path,
+                    &[
+                        ("authorization", &bearer),
+                        ("user-agent", &user_agent),
+                        ("cookie", "sid=alice"),
+                    ],
+                    String::new(),
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(
+                response.headers().get(header::WWW_AUTHENTICATE).expect("bearer challenge"),
+                "Bearer error=\"insufficient_scope\""
+            );
+        }
     }
 
     #[tokio::test]
@@ -733,6 +743,8 @@ mod tests {
             ("/v1/me/governors/0/resources", "192.0.2.2", StatusCode::BAD_REQUEST),
             ("/v1/me/governors/0/resources/carriage", "192.0.2.2", StatusCode::TOO_MANY_REQUESTS),
             ("/v1/me/governors/0/resources/carriage", "192.0.2.3", StatusCode::BAD_REQUEST),
+            ("/v1/me/governors/0/reports/duelbattle2", "192.0.2.3", StatusCode::TOO_MANY_REQUESTS),
+            ("/v1/me/governors/0/reports/duelbattle2/42", "192.0.2.4", StatusCode::BAD_REQUEST),
         ] {
             let response = fixture
                 .call(

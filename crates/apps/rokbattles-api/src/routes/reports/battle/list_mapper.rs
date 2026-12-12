@@ -4,12 +4,12 @@ use sha2::{Digest, Sha256};
 
 use super::{
     commander_skins::map_commander_skins,
-    query::CommanderPair,
     types::{
         ReportListItem, ReportListParticipant, ReportRowWithCursor, ReportSummary,
         ReportSummaryEntry, ReportTimeline, TimelineSample,
     },
 };
+use crate::routes::reports::common::query::CommanderPair;
 
 pub(crate) fn build_battle_list_projection() -> Document {
     let mut projection = Document::new();

@@ -46,8 +46,8 @@ export type ReportsListItem = {
   timeline: ReportsTimeline;
 };
 
-export type ReportsListResponse = {
-  items: ReportsListItem[];
+export type ReportsListResponse<Row> = {
+  items: Row[];
   nextAfter: string | null;
   previousBefore: string | null;
 };
