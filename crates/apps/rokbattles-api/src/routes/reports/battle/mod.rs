@@ -42,9 +42,6 @@ mod stratagems;
 mod structure_override;
 pub(crate) mod types;
 
-// A duplicate can take the cursor past MongoDB's first 101 documents.
-// Bound every getMore instead of reading another 16 MiB to finish the page.
-const LIST_BATCH_SIZE: u32 = 60;
 // 1 month
 const REPORT_DETAIL_CACHE_CONTROL: &str = "public, max-age=2592000";
 
@@ -123,6 +120,9 @@ async fn load_reports(
 }
 
 fn build_battle_list_find_options(request: &ReportsRequest) -> FindOptions {
+    // Allow some headroom for duplicates on small pages. Cap every batch so
+    // getting one more distinct report never requires a full 16 MiB getMore.
+    let batch_size = (PAGE_SIZE + PAGE_SIZE / 5).min(60) as u32;
     if let Some((receiver_id, index)) = request.receiver_combat_index() {
         let receiver = format!("player_{receiver_id}");
         let direction = request.sort_direction();
@@ -141,7 +141,7 @@ fn build_battle_list_find_options(request: &ReportsRequest) -> FindOptions {
         return FindOptions::builder()
             .sort(doc! { "metadata.mail_receiver": direction, "metadata.mail_time": direction })
             .projection(self::list_mapper::build_battle_list_projection())
-            .batch_size(LIST_BATCH_SIZE)
+            .batch_size(batch_size)
             .hint(Hint::Name(index.name().to_owned()))
             .min(min)
             .max(max)
@@ -151,7 +151,7 @@ fn build_battle_list_find_options(request: &ReportsRequest) -> FindOptions {
     FindOptions::builder()
         .sort(doc! { "metadata.mail_time": request.sort_direction() })
         .projection(self::list_mapper::build_battle_list_projection())
-        .batch_size(LIST_BATCH_SIZE)
+        .batch_size(batch_size)
         .hint(request.public_feed_index().map(|index| Hint::Name(index.name().to_owned())))
         .build()
 }
@@ -357,7 +357,7 @@ mod tests {
         ] {
             let request = parse_reports_request(&params).expect("valid report filter");
             let options = build_battle_list_find_options(&request);
-            assert!(matches!(options.batch_size, Some(1..=101)));
+            assert!(matches!(options.batch_size, Some(1..=60)));
             assert_eq!(options.limit, None);
         }
     }
