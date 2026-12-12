@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Link } from "@/components/ui/link";
 import { Listbox, ListboxLabel, ListboxOption } from "@/components/ui/listbox";
 import { Text } from "@/components/ui/text";
-import { useCommanderOptions } from "@/hooks/use-commander-name";
+import { routeCommanderNames } from "@/lib/territory-lab/commander-sprites";
 import { loadMapData } from "@/lib/territory-lab/data";
 import { toggleRoutePass, toggleRouteSite } from "@/lib/territory-lab/routes";
 import { updatePlannerSelection } from "@/lib/territory-lab/selection";
@@ -147,7 +147,6 @@ export default function Editor({
     shift: boolean;
   } | null>(null);
   const route = plan.routes.find((r) => r.id === routeId);
-  const commanderOptions = useCommanderOptions();
   const invalidAllianceTag = plan.alliances.some(
     (a) => !a.name.trim() || Array.from(a.name).length > 4
   );
@@ -735,7 +734,7 @@ export default function Editor({
                 <Field className="mt-3">
                   <Label>Commander</Label>
                   <Combobox
-                    options={commanderOptions.map((value) => value.name)}
+                    options={routeCommanderNames}
                     displayValue={(name) => name ?? ""}
                     placeholder="Choose a commander"
                     value={route.commander}

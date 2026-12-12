@@ -19,10 +19,9 @@ import ReportsTableRow from "./reports-table-row";
 type ReportsTableProps = {
   title: string;
   account?: AccountReports;
-  skeletonCount?: number;
 };
 
-export default function ReportsTable({ title, account, skeletonCount = 10 }: ReportsTableProps) {
+export default function ReportsTable({ title, account }: ReportsTableProps) {
   const {
     data,
     loadedAt,
@@ -71,7 +70,7 @@ export default function ReportsTable({ title, account, skeletonCount = 10 }: Rep
               onOpenOverview={setOverviewRow}
             />
           ))}
-          {loading && data.length === 0 ? <ReportsSkeletonRows count={skeletonCount} /> : null}
+          {loading && data.length === 0 ? <ReportsSkeletonRows /> : null}
           {!loading && !error && data.length === 0 ? <ReportsEmptyStateRow colSpan={7} /> : null}
           {error ? <ReportsErrorRow colSpan={7} error={error} retry={retry} /> : null}
         </TableBody>

@@ -4,8 +4,11 @@ import { CommanderIcon } from "@/components/commander-icon";
 import { ReportSkillSlot } from "@/components/report/report-skill-slot";
 import { Badge } from "@/components/ui/badge";
 import { Strong } from "@/components/ui/text";
-import { getCommanderName } from "@/hooks/use-commander-name";
-import { type CommanderSkillLevel, getCommanderSkillDisplays } from "@/lib/commander";
+import {
+  type CommanderSkillLevel,
+  getCommanderName,
+  getCommanderSkillDisplays,
+} from "@/lib/commander";
 
 type CommanderLoadoutRowProps = {
   id?: number | null;
@@ -22,8 +25,7 @@ export function CommanderLoadoutRow({
   level,
   skills,
 }: CommanderLoadoutRowProps) {
-  const commanderName = getCommanderName(id ?? null);
-  const commanderLabel = commanderName ?? id ?? "Unknown";
+  const commanderLabel = getCommanderName(id) ?? id ?? "Unknown";
   const commanderAlt = `${commanderLabel.toString()} icon`;
 
   const skillDisplays = getCommanderSkillDisplays(id, skills, awakened);

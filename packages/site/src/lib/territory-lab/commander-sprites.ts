@@ -1,12 +1,9 @@
-import { commanderMap, getCommanderName, getCommanderSprites } from "@/lib/commander";
+import { getCommanderSprites } from "@/lib/commander";
+import { commanderOptions } from "@/lib/commander-options";
 
 // Shares store the same English display names used by the commander selector.
-const commanderIds = new Map(
-  Object.entries(commanderMap).map(([id, commander]) => {
-    const name = getCommanderName(Number(id)) ?? id;
-    return [commander.prime ? `${name} (Prime)` : name, Number(id)];
-  })
-);
+export const routeCommanderNames = commanderOptions.map(({ name }) => name);
+const commanderIds = new Map(commanderOptions.map(({ id, name }) => [name, id]));
 
 export function routeCommanderSprite(name: string): string | undefined {
   // The generated profile is [mask, rarity background, portrait]. Keep only the

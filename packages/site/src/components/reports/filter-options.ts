@@ -1,4 +1,4 @@
-import { commanderOptions } from "@/hooks/use-commander-name";
+import { commanderOptions } from "@/lib/commander-options";
 import { arkMatches, type ReportFilters, seasons } from "@/lib/reports-query";
 
 export const battleTypes = {

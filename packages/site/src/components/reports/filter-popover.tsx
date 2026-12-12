@@ -31,7 +31,7 @@ type FilterPopoverProps = {
   title: string;
   slot?: CommanderSlot;
   label: string;
-  icon?: LucideIcon;
+  icon: LucideIcon;
   selection?: ReactNode;
   remove?: Partial<ReportFilters>;
   editor: ComponentType<FilterEditorProps>;
@@ -133,7 +133,7 @@ export function FilterPopover({
     >
       {selection ?? (
         <>
-          {Icon && <Icon className="size-4 shrink-0 text-zinc-400" aria-hidden />}
+          <Icon className="size-4 shrink-0 text-zinc-400" aria-hidden />
           {label}
           <ChevronDown
             className="ml-auto size-3.5 shrink-0 text-zinc-400 max-[360px]:hidden"
