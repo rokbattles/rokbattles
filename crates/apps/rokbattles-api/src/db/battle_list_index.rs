@@ -1,0 +1,208 @@
+//! Time-ordered partial indexes for the public battle feed.
+
+use mongodb::{
+    IndexModel,
+    bson::{Document, doc},
+    options::IndexOptions,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BattleListIndex {
+    Pvp,
+    EarlyKvk,
+    Ark,
+    Home,
+    Strife,
+    Rally,
+    Garrison,
+    Building,
+    OpponentPrimary,
+    OpponentSecondary,
+    VsPrimary,
+    VsSecondary,
+}
+
+/// A narrow index range containing the base season and its dotted variants.
+/// In binary order '/' follows '.', so season 1 excludes '100'. The list
+/// query additionally checks the exact format of the season.
+pub(crate) fn season_range(base: &str) -> Document {
+    doc! { "$gte": base, "$lt": format!("{base}/") }
+}
+
+pub(crate) fn home_roles() -> Vec<Document> {
+    vec![
+        doc! { "metadata.mail_role": { "$lt": "dungeon" } },
+        doc! { "metadata.mail_role": { "$gt": "dungeon" } },
+    ]
+}
+
+impl BattleListIndex {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Pvp => "battle_time_pvp",
+            Self::EarlyKvk => "battle_time_early_kvk_pvp",
+            Self::Ark => "battle_ark_time_session",
+            Self::Home => "battle_time_home_pvp",
+            // Keep the existing index name on upgrades.
+            Self::Strife => "metadata.mail_time_-1_sender.supreme_strife.battle_id_1",
+            Self::Rally => "battle_time_rally_pvp",
+            Self::Garrison => "battle_time_garrison_pvp",
+            Self::Building => "battle_time_building_pvp",
+            Self::OpponentPrimary => "battle_opponent_primary_time_pvp",
+            Self::OpponentSecondary => "battle_opponent_secondary_time_pvp",
+            Self::VsPrimary => "battle_sender_vs_primary_time_pvp",
+            Self::VsSecondary => "battle_sender_vs_secondary_time_pvp",
+        }
+    }
+
+    pub(crate) const fn is_combat_role(self) -> bool {
+        matches!(self, Self::Rally | Self::Garrison | Self::Building)
+    }
+
+    fn keys(self) -> Document {
+        // Scalar indexes can check session and season regexes before fetching
+        // the battle. Keep opponent arrays off the general feed and Ark indexes.
+        match self {
+            Self::Pvp => doc! {
+                "metadata.mail_time": -1,
+                "metadata.kvk": 1,
+                "sender.server_season": 1,
+            },
+            Self::Ark => doc! {
+                "metadata.mail_role": 1,
+                "metadata.mail_time": -1,
+                "sender.session": 1,
+                "sender.commanders.primary.id": 1,
+                "sender.commanders.secondary.id": 1,
+            },
+            Self::Strife => doc! {
+                "metadata.mail_time": -1,
+                "sender.supreme_strife.battle_id": 1,
+            },
+            Self::OpponentPrimary
+            | Self::OpponentSecondary
+            | Self::VsPrimary
+            | Self::VsSecondary => {
+                // Opponent slots can match different players. MongoDB cannot
+                // bound both fields of that array with a single $elemMatch.
+                let opponent = match self {
+                    Self::OpponentPrimary | Self::VsPrimary => "opponents.commanders.primary.id",
+                    _ => "opponents.commanders.secondary.id",
+                };
+                let mut keys = if matches!(self, Self::VsPrimary | Self::VsSecondary) {
+                    doc! { "sender.commanders.primary.id": 1, opponent: 1, "metadata.mail_time": -1 }
+                } else {
+                    doc! { opponent: 1, "metadata.mail_time": -1, "sender.commanders.primary.id": 1 }
+                };
+                keys.extend(doc! {
+                    "sender.commanders.secondary.id": 1,
+                    "metadata.kvk": 1,
+                    "sender.server_season": 1,
+                });
+                keys
+            }
+            Self::Home | Self::EarlyKvk | Self::Rally | Self::Garrison | Self::Building => {
+                let mut keys = doc! { "metadata.mail_time": -1 };
+                // Keep scalar predicates ahead of the multikey opponent fields.
+                // Otherwise even a simple map filter can scan every opponent.
+                if self.is_combat_role() {
+                    keys.extend(doc! {
+                        "metadata.kvk": 1,
+                        "metadata.mail_role": 1,
+                        "sender.server_season": 1,
+                    });
+                }
+                if self == Self::Building {
+                    keys.extend(doc! {
+                        "sender.alliance_building_id": 1,
+                        "opponents.alliance_building_id": 1,
+                    });
+                }
+                if self == Self::EarlyKvk {
+                    keys.insert("sender.server_season", 1);
+                }
+                keys.extend(doc! {
+                    "sender.commanders.primary.id": 1,
+                    "sender.commanders.secondary.id": 1,
+                    "opponents.commanders.primary.id": 1,
+                    "opponents.commanders.secondary.id": 1,
+                });
+                keys
+            }
+        }
+    }
+
+    fn partial_filter(self) -> Document {
+        let mut filter = doc! { "opponents.player_id": { "$gt": 0 } };
+        let candidates = match self {
+            Self::Pvp
+            | Self::OpponentPrimary
+            | Self::OpponentSecondary
+            | Self::VsPrimary
+            | Self::VsSecondary => return filter,
+            Self::EarlyKvk => {
+                filter.insert("metadata.kvk", true);
+                ["1", "2", "3"]
+                    .into_iter()
+                    .map(|base| doc! { "sender.server_season": season_range(base) })
+                    .collect()
+            }
+            Self::Ark => return doc! { "metadata.mail_role": "dungeon" },
+            Self::Home => {
+                filter.insert("metadata.kvk", false);
+                home_roles()
+            }
+            Self::Strife => {
+                return doc! {
+                    "sender.supreme_strife.battle_id": { "$gt": "" },
+                    "sender.supreme_strife.team_id": { "$gt": 0 },
+                };
+            }
+            Self::Rally => vec![doc! { "sender.rally": true }, doc! { "opponents.rally": true }],
+            Self::Garrison | Self::Building => {
+                let mut buildings = vec![
+                    doc! { "sender.alliance_building_id": { "$gt": 0 } },
+                    doc! { "opponents.alliance_building_id": { "$gt": 0 } },
+                ];
+                if self == Self::Garrison {
+                    buildings.extend([
+                        doc! { "sender.structure_id": { "$gt": 0 } },
+                        doc! { "opponents.structure_id": { "$gt": 0 } },
+                    ]);
+                }
+                buildings
+            }
+        };
+        filter.insert("$or", candidates);
+        filter
+    }
+
+    pub(super) fn models() -> impl Iterator<Item = IndexModel> {
+        [
+            Self::Pvp,
+            Self::EarlyKvk,
+            Self::Ark,
+            Self::Home,
+            Self::Strife,
+            Self::Rally,
+            Self::Garrison,
+            Self::Building,
+            Self::OpponentPrimary,
+            Self::OpponentSecondary,
+            Self::VsPrimary,
+            Self::VsSecondary,
+        ]
+        .into_iter()
+        .map(|index| {
+            IndexModel::builder()
+                .keys(index.keys())
+                .options(
+                    IndexOptions::builder()
+                        .name(index.name().to_owned())
+                        .partial_filter_expression(index.partial_filter())
+                        .build(),
+                )
+                .build()
+        })
+    }
+}

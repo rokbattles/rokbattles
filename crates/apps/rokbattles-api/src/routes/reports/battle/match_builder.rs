@@ -4,10 +4,11 @@ use super::query::{
     ReceiverBattleKind, ReportsFilterSide, ReportsFilterSubtype, ReportsFilterType,
     ReportsGarrisonBuildingType, ReportsRequest,
 };
-use crate::db::exclude_test_reports_filter;
+use crate::db::{BattleListIndex, exclude_test_reports_filter, home_roles, season_range};
 
 /// Build the MongoDB `$match` object for battle report list queries.
 pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
+    let index = request.public_feed_index();
     let mut match_pipeline: Vec<Document> =
         vec![exclude_test_reports_filter(), doc! { "opponents.player_id": { "$gt": 0 } }];
 
@@ -15,6 +16,13 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         match_pipeline.push(doc! { "metadata.mail_time": { "$gt": before_cursor } });
     } else if let Some(after_cursor) = request.after_cursor {
         match_pipeline.push(doc! { "metadata.mail_time": { "$lt": after_cursor } });
+    } else if request.player_id.is_none()
+        && request.receiver_id.is_none()
+        && !matches!(index, Some(BattleListIndex::Ark | BattleListIndex::Strife))
+    {
+        // The list mapper only accepts numeric timestamps. Bounding the time
+        // key lets MongoDB use suffix keys on the first page as well.
+        match_pipeline.push(doc! { "metadata.mail_time": { "$type": "number" } });
     }
 
     if let Some(receiver_id) = request.receiver_id {
@@ -77,21 +85,18 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
                 match_pipeline.push(doc! { "metadata.mail_role": "dungeon" });
             }
             ReportsFilterType::Home => {
+                match_pipeline.push(doc! { "metadata.kvk": false });
+                if index != Some(BattleListIndex::Home) {
+                    // mail_role is a string. A single range exclusion lets the role
+                    // index skip dungeon reports without a second $or.
+                    match_pipeline.push(doc! {
+                        "metadata.mail_role": { "$type": "string", "$ne": "dungeon" }
+                    });
+                }
                 match_pipeline.push(doc! {
-                    "$and": [
-                        { "metadata.kvk": false },
-                        {
-                            "$or": [
-                                { "metadata.mail_role": { "$lt": "dungeon" } },
-                                { "metadata.mail_role": { "$gt": "dungeon" } },
-                            ]
-                        },
-                        {
-                            "$or": [
-                                { "sender.supreme_strife.battle_id": { "$in": [Bson::Null, Bson::String("".to_string())] } },
-                                { "sender.supreme_strife.team_id": { "$in": [Bson::Null, Bson::Int32(0), Bson::Int64(0)] } },
-                            ]
-                        }
+                    "$or": [
+                        { "sender.supreme_strife.battle_id": { "$in": [Bson::Null, Bson::String(String::new())] } },
+                        { "sender.supreme_strife.team_id": { "$in": [Bson::Null, Bson::Int32(0), Bson::Int64(0)] } },
                     ]
                 });
             }
@@ -129,47 +134,84 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         match_pipeline.push(condition);
     }
 
-    let mut rally_conditions: Vec<Document> = Vec::new();
-
-    if matches!(request.rally_side, ReportsFilterSide::Sender | ReportsFilterSide::Both) {
-        rally_conditions.push(build_rally_condition("sender."));
-    }
-
-    if matches!(request.rally_side, ReportsFilterSide::Opponent | ReportsFilterSide::Both) {
-        rally_conditions.push(build_player_opponent_condition(build_rally_condition("")));
-    }
-
-    append_compound_condition(&mut match_pipeline, rally_conditions);
-
-    let mut garrison_conditions: Vec<Document> = Vec::new();
-
-    if matches!(request.garrison_side, ReportsFilterSide::Sender | ReportsFilterSide::Both) {
-        garrison_conditions
-            .push(build_garrison_condition("sender.", request.garrison_building_type));
-    }
-
-    if matches!(request.garrison_side, ReportsFilterSide::Opponent | ReportsFilterSide::Both) {
-        garrison_conditions.push(build_opponent_garrison_condition(request.garrison_building_type));
-    }
-
-    append_compound_condition(&mut match_pipeline, garrison_conditions);
-
     if request.open_field {
-        match_pipeline.push(build_open_field_condition());
+        let mut excluded = rally_conditions(ReportsFilterSide::Both);
+        excluded.extend(garrison_conditions(ReportsFilterSide::Both, None));
+        match_pipeline.push(doc! { "$nor": excluded });
+    }
+
+    let mut roles = if index == Some(BattleListIndex::Home) {
+        home_roles()
+    } else {
+        rally_conditions(request.rally_side)
+    };
+    if request.garrison_side != ReportsFilterSide::None {
+        // Validation permits only a single, opposite-side rally with a garrison.
+        match_pipeline.extend(roles);
+        roles = garrison_conditions(request.garrison_side, request.garrison_building_type);
+    }
+
+    if roles.len() <= 1 {
+        match_pipeline.extend(roles);
+    } else if index.is_some_and(|index| index.is_combat_role() || index == BattleListIndex::Home) {
+        // MongoDB can bound the time and commander keys of the partial index
+        // when each branch independently implies its PvP and role predicates.
+        let branches: Vec<_> = roles
+            .into_iter()
+            .map(|role| {
+                let mut conditions = match_pipeline.clone();
+                conditions.push(role);
+                doc! { "$and": conditions }
+            })
+            .collect();
+        return doc! { "$or": branches };
+    } else {
+        match_pipeline.push(doc! { "$or": roles });
     }
 
     doc! { "$and": match_pipeline }
 }
 
-/// Builds the `of` filter for both sides of the battle.
-fn build_open_field_condition() -> Document {
-    doc! {
-        "$nor": [
-            build_rally_condition("sender."),
-            build_player_opponent_condition(build_rally_condition("")),
-            build_garrison_condition("sender.", None),
-            build_opponent_garrison_condition(None),
-        ]
+fn rally_conditions(side: ReportsFilterSide) -> Vec<Document> {
+    let mut conditions = Vec::new();
+    add_role_conditions(&mut conditions, side, "rally", Bson::Boolean(true));
+    conditions
+}
+
+fn garrison_conditions(
+    side: ReportsFilterSide,
+    building: Option<ReportsGarrisonBuildingType>,
+) -> Vec<Document> {
+    let mut conditions = Vec::new();
+    let any = Bson::Document(doc! { "$gt": 0 });
+    add_role_conditions(
+        &mut conditions,
+        side,
+        "alliance_building_id",
+        building.map_or_else(|| any.clone(), garrison_building_condition),
+    );
+    if building.is_none() {
+        add_role_conditions(&mut conditions, side, "structure_id", any);
+    }
+    conditions
+}
+
+fn add_role_conditions(
+    conditions: &mut Vec<Document>,
+    side: ReportsFilterSide,
+    field: &str,
+    value: Bson,
+) {
+    if matches!(side, ReportsFilterSide::Sender | ReportsFilterSide::Both) {
+        conditions.push(doc! { format!("sender.{field}"): value.clone() });
+    }
+    if matches!(side, ReportsFilterSide::Opponent | ReportsFilterSide::Both) {
+        // The dotted predicate exposes the partial index. Keep $elemMatch so
+        // an NPC role and a separate player cannot satisfy the condition.
+        conditions.push(doc! {
+            format!("opponents.{field}"): value.clone(),
+            "opponents": { "$elemMatch": { "player_id": { "$gt": 0 }, field: value } },
+        });
     }
 }
 
@@ -184,8 +226,8 @@ fn build_receiver_kind_condition(receiver_id: i64, kind: ReceiverBattleKind) -> 
     let garrison = || {
         build_condition_for_receiver_side(
             receiver_id,
-            build_garrison_condition("sender.", None),
-            build_garrison_condition("", None),
+            build_garrison_condition("sender."),
+            build_garrison_condition(""),
         )
     };
     let enemy_rally_or_garrison = || build_enemy_rally_or_garrison_condition(receiver_id);
@@ -252,13 +294,13 @@ fn build_rally_condition(prefix: &str) -> Document {
 }
 
 fn build_rally_or_garrison_condition(prefix: &str) -> Document {
-    doc! { "$or": [build_rally_condition(prefix), build_garrison_condition(prefix, None)] }
+    doc! { "$or": [build_rally_condition(prefix), build_garrison_condition(prefix)] }
 }
 
 fn build_server_season_condition(base: &str) -> Document {
-    doc! {
-        "sender.server_season": { "$regex": format!(r"^{base}(?:\..*)?$") }
-    }
+    let mut range = season_range(base);
+    range.insert("$regex", format!(r"^{base}(?:\..*)?$"));
+    doc! { "sender.server_season": range }
 }
 
 fn build_ark_session_condition(mode: Option<&str>, submode: Option<&str>) -> Document {
@@ -280,34 +322,10 @@ fn session_parameter_pattern(name: &str, value: &str) -> String {
     format!(r"(^|&){name}={value}(&|$)")
 }
 
-fn append_compound_condition(target: &mut Vec<Document>, conditions: Vec<Document>) {
-    if conditions.is_empty() {
-        return;
-    }
-
-    if conditions.len() == 1 {
-        if let Some(condition) = conditions.into_iter().next() {
-            target.push(condition);
-        }
-        return;
-    }
-
-    target.push(doc! { "$or": conditions });
-}
-
-fn build_garrison_condition(
-    prefix: &str,
-    garrison_type: Option<ReportsGarrisonBuildingType>,
-) -> Document {
-    let building_path = format!("{prefix}alliance_building_id");
-
-    if let Some(garrison_type) = garrison_type {
-        return doc! { building_path: garrison_building_condition(garrison_type) };
-    }
-
+fn build_garrison_condition(prefix: &str) -> Document {
     doc! {
         "$or": [
-            { building_path: { "$gt": 0 } },
+            { format!("{prefix}alliance_building_id"): { "$gt": 0 } },
             { format!("{prefix}structure_id"): { "$gt": 0 } },
         ]
     }
@@ -320,24 +338,6 @@ fn garrison_building_condition(garrison_type: ReportsGarrisonBuildingType) -> Bs
         ReportsGarrisonBuildingType::Other => {
             Bson::Document(doc! { "$gt": 0, "$nin": [Bson::Int32(1), Bson::Int32(3)] })
         }
-    }
-}
-
-fn build_opponent_garrison_condition(
-    garrison_type: Option<ReportsGarrisonBuildingType>,
-) -> Document {
-    let mut elem_match = doc! { "player_id": { "$gt": 0 } };
-    elem_match.extend(build_garrison_condition("", garrison_type));
-
-    doc! {
-        "$and": [
-            build_garrison_condition("opponents.", garrison_type),
-            {
-                "opponents": {
-                    "$elemMatch": elem_match,
-                }
-            },
-        ]
     }
 }
 
@@ -372,10 +372,15 @@ mod tests {
 
         let mut expected = Vec::new();
         for key in ["rs", "gs"] {
-            let either_side = last_condition(key, "both");
-            expected.extend_from_slice(either_side.get_array("$or").expect("either-side filter"));
+            let request =
+                parse_reports_request(&FxHashMap::from_iter([(key.to_owned(), "both".to_owned())]))
+                    .expect("valid role");
+            let filter = build_reports_match(&request);
+            for branch in filter.get_array("$or").expect("either-side filter") {
+                let conditions = match_conditions(branch.as_document().expect("role branch"));
+                expected.push(conditions.last().expect("role predicate").clone());
+            }
         }
-
         assert_eq!(excluded, &expected);
     }
 
@@ -503,6 +508,41 @@ mod tests {
     }
 
     #[test]
+    fn opponent_slots_independently_match_human_marches() {
+        let request = parse_reports_request(&FxHashMap::from_iter([
+            ("opc".to_owned(), "595".to_owned()),
+            ("osc".to_owned(), "194".to_owned()),
+        ]))
+        .expect("valid opponent slots");
+        let query = build_reports_match(&request);
+        let conditions = match_conditions(&query);
+        for (field, id) in [("commanders.primary.id", 595_i64), ("commanders.secondary.id", 194)] {
+            assert!(conditions.contains(&Bson::Document(doc! {
+                "opponents": { "$elemMatch": { "player_id": { "$gt": 0 }, field: id } },
+            })));
+        }
+    }
+
+    #[test]
+    fn home_with_a_role_still_excludes_dungeon_battles_on_every_branch() {
+        let request = parse_reports_request(&FxHashMap::from_iter([
+            ("type".to_owned(), "home".to_owned()),
+            ("gs".to_owned(), "both".to_owned()),
+        ]))
+        .expect("valid home garrison");
+        let query = build_reports_match(&request);
+        let branches = query.get_array("$or").expect("garrison branches");
+        assert_eq!(branches.len(), 4);
+        for branch in branches {
+            let conditions = match_conditions(branch.as_document().expect("garrison"));
+            assert!(conditions.contains(&Bson::Document(doc! { "metadata.kvk": false })));
+            assert!(conditions.contains(&Bson::Document(doc! {
+                "metadata.mail_role": { "$type": "string", "$ne": "dungeon" },
+            })));
+        }
+    }
+
+    #[test]
     fn home_filter_matches_non_kvk_non_dungeon_non_strife_reports() {
         let request = parse_reports_request(&FxHashMap::from_iter([(
             "type".to_string(),
@@ -512,32 +552,21 @@ mod tests {
 
         let filter = build_reports_match(&request);
 
-        assert_eq!(
-            filter,
-            doc! {
-                "$and": [
-                    exclude_test_reports_filter(),
-                    { "opponents.player_id": { "$gt": 0 } },
-                    {
-                        "$and": [
-                            { "metadata.kvk": false },
-                            {
-                                "$or": [
-                                    { "metadata.mail_role": { "$lt": "dungeon" } },
-                                    { "metadata.mail_role": { "$gt": "dungeon" } },
-                                ]
-                            },
-                            {
-                                "$or": [
-                                    { "sender.supreme_strife.battle_id": { "$in": [Bson::Null, Bson::String(String::new())] } },
-                                    { "sender.supreme_strife.team_id": { "$in": [Bson::Null, Bson::Int32(0), Bson::Int64(0)] } },
-                                ]
-                            }
-                        ]
-                    }
-                ]
+        let branches = filter.get_array("$or").expect("non-dungeon roles");
+        assert_eq!(branches.len(), 2);
+        for (branch, op) in branches.iter().zip(["$lt", "$gt"]) {
+            let conditions = match_conditions(branch.as_document().expect("home branch"));
+            for condition in [
+                doc! { "metadata.kvk": false },
+                doc! { "metadata.mail_role": { op: "dungeon" } },
+                doc! { "$or": [
+                    { "sender.supreme_strife.battle_id": { "$in": [Bson::Null, Bson::String(String::new())] } },
+                    { "sender.supreme_strife.team_id": { "$in": [Bson::Null, Bson::Int32(0), Bson::Int64(0)] } },
+                ] },
+            ] {
+                assert!(conditions.contains(&Bson::Document(condition)));
             }
-        );
+        }
     }
 
     #[test]
@@ -579,7 +608,11 @@ mod tests {
             let filter = build_reports_match(&request);
 
             assert!(match_conditions(&filter).contains(&Bson::Document(doc! {
-                "sender.server_season": { "$regex": format!(r"^{subtype}(?:\..*)?$") }
+                "sender.server_season": {
+                    "$gte": subtype,
+                    "$lt": format!("{subtype}/"),
+                    "$regex": format!(r"^{subtype}(?:\..*)?$"),
+                }
             })));
         }
     }
@@ -690,6 +723,7 @@ mod tests {
         .expect("valid opponent rally filter");
 
         assert!(match_conditions(&build_reports_match(&request)).contains(&Bson::Document(doc! {
+            "opponents.rally": true,
             "opponents": {
                 "$elemMatch": {
                     "player_id": { "$gt": 0 },
@@ -700,29 +734,33 @@ mod tests {
     }
 
     #[test]
-    fn sender_garrison_any_includes_structures_with_commander_and_rally_filters() {
-        for player_id in [None, Some("87102301")] {
-            let mut params = FxHashMap::from_iter([
-                ("spc".to_string(), "503".to_string()),
-                ("ssc".to_string(), "184".to_string()),
-                ("rs".to_string(), "opponent".to_string()),
-                ("gs".to_string(), "sender".to_string()),
-            ]);
-
-            if let Some(player_id) = player_id {
-                params.insert("pid".to_string(), player_id.to_string());
-            }
-
-            let request = parse_reports_request(&params).expect("valid pass garrison filter");
-
-            assert!(match_conditions(&build_reports_match(&request)).contains(&Bson::Document(
-                doc! {
-                    "$or": [
-                        { "sender.alliance_building_id": { "$gt": 0 } },
-                        { "sender.structure_id": { "$gt": 0 } },
-                    ]
+    fn each_garrison_branch_preserves_the_cursor_and_other_filters() {
+        for (cursor, bound) in [("before", "$gt"), ("after", "$lt")] {
+            let request = parse_reports_request(&FxHashMap::from_iter([
+                ("spc".to_owned(), "503".to_owned()),
+                ("rs".to_owned(), "opponent".to_owned()),
+                ("gs".to_owned(), "sender".to_owned()),
+                (cursor.to_owned(), "123456".to_owned()),
+            ]))
+            .expect("valid stacked filters");
+            let query = build_reports_match(&request);
+            let branches = query.get_array("$or").expect("indexable roles");
+            assert_eq!(branches.len(), 2);
+            for (branch, field) in
+                branches.iter().zip(["sender.alliance_building_id", "sender.structure_id"])
+            {
+                let conditions = match_conditions(branch.as_document().expect("role branch"));
+                for condition in [
+                    doc! { field: { "$gt": 0 } },
+                    doc! { "metadata.mail_time": { bound: 123456_i64 } },
+                    doc! { "sender.commanders.primary.id": 503_i64 },
+                    doc! { "opponents.player_id": { "$gt": 0 } },
+                    doc! { "opponents.rally": true, "opponents": { "$elemMatch": { "player_id": { "$gt": 0 }, "rally": true } } },
+                    exclude_test_reports_filter(),
+                ] {
+                    assert!(conditions.contains(&Bson::Document(condition)));
                 }
-            )));
+            }
         }
     }
 
@@ -734,27 +772,19 @@ mod tests {
         )]))
         .expect("valid opponent garrison filter");
 
-        assert!(match_conditions(&build_reports_match(&request)).contains(&Bson::Document(doc! {
-            "$and": [
-                {
-                    "$or": [
-                        { "opponents.alliance_building_id": { "$gt": 0 } },
-                        { "opponents.structure_id": { "$gt": 0 } },
-                    ]
-                },
-                {
-                    "opponents": {
-                        "$elemMatch": {
-                            "player_id": { "$gt": 0 },
-                            "$or": [
-                                { "alliance_building_id": { "$gt": 0 } },
-                                { "structure_id": { "$gt": 0 } },
-                            ]
-                        }
-                    }
-                },
-            ]
-        })));
+        let query = build_reports_match(&request);
+        let branches = query.get_array("$or").expect("building or structure");
+        assert_eq!(branches.len(), 2);
+        for (branch, field) in branches.iter().zip(["alliance_building_id", "structure_id"]) {
+            let conditions = match_conditions(branch.as_document().expect("role branch"));
+            assert!(conditions.contains(&Bson::Document(doc! {
+                format!("opponents.{field}"): { "$gt": 0 },
+                "opponents": { "$elemMatch": {
+                    "player_id": { "$gt": 0 },
+                    field: { "$gt": 0 },
+                } }
+            })));
+        }
     }
 
     #[test]
@@ -787,25 +817,11 @@ mod tests {
         .expect("valid opponent garrison filter");
 
         assert!(match_conditions(&build_reports_match(&request)).contains(&Bson::Document(doc! {
-            "$and": [
-                {
-                    "opponents.alliance_building_id": {
-                        "$gt": 0,
-                        "$nin": [1, 3],
-                    }
-                },
-                {
-                    "opponents": {
-                        "$elemMatch": {
-                            "player_id": { "$gt": 0 },
-                            "alliance_building_id": {
-                                "$gt": 0,
-                                "$nin": [1, 3],
-                            }
-                        }
-                    }
-                },
-            ]
+            "opponents.alliance_building_id": { "$gt": 0, "$nin": [1, 3] },
+            "opponents": { "$elemMatch": {
+                "player_id": { "$gt": 0 },
+                "alliance_building_id": { "$gt": 0, "$nin": [1, 3] },
+            }},
         })));
     }
 

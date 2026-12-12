@@ -1,7 +1,9 @@
 use rustc_hash::FxHashMap;
 
 use crate::{
-    db::ReceiverCombatIndex, error::ApiError, routes::reports::common::query::parse_optional_i64,
+    db::{BattleListIndex, ReceiverCombatIndex},
+    error::ApiError,
+    routes::reports::common::query::parse_optional_i64,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,60 @@ pub(crate) struct ReportsRequest {
 impl ReportsRequest {
     pub fn sort_direction(&self) -> i32 {
         if self.before_cursor.is_some() { 1 } else { -1 }
+    }
+
+    /// Narrow player and receiver feeds have their own leading keys.
+    pub(super) fn public_feed_index(&self) -> Option<BattleListIndex> {
+        if self.player_id.is_some() || self.receiver_id.is_some() {
+            return None;
+        }
+
+        if self.filter_type == Some(ReportsFilterType::Strife) {
+            return Some(BattleListIndex::Strife);
+        }
+        if self.garrison_side != ReportsFilterSide::None {
+            return Some(if self.garrison_building_type.is_some() {
+                BattleListIndex::Building
+            } else {
+                BattleListIndex::Garrison
+            });
+        }
+        if self.rally_side != ReportsFilterSide::None {
+            return Some(BattleListIndex::Rally);
+        }
+
+        match self.filter_type {
+            Some(ReportsFilterType::Ark) => Some(BattleListIndex::Ark),
+            Some(ReportsFilterType::Home) => Some(BattleListIndex::Home),
+            Some(ReportsFilterType::Kvk)
+                if matches!(
+                    self.filter_subtype,
+                    Some(
+                        ReportsFilterSubtype::KvkSeason1
+                            | ReportsFilterSubtype::KvkSeason2
+                            | ReportsFilterSubtype::KvkSeason3
+                    )
+                ) =>
+            {
+                Some(BattleListIndex::EarlyKvk)
+            }
+            _ => match (
+                self.sender_primary_commander_id,
+                self.opponent_primary_commander_id,
+                self.opponent_secondary_commander_id,
+            ) {
+                (Some(_), Some(_), None) => Some(BattleListIndex::VsPrimary),
+                (Some(_), None, Some(_)) => Some(BattleListIndex::VsSecondary),
+                (None, Some(_), None) => Some(BattleListIndex::OpponentPrimary),
+                (None, None, Some(_)) => Some(BattleListIndex::OpponentSecondary),
+                (None, None, None) if self.sender_secondary_commander_id.is_none() => {
+                    Some(BattleListIndex::Pvp)
+                }
+                // Let the planner pick the more selective opponent slot, or an
+                // existing sender index for sender-only searches.
+                _ => None,
+            },
+        }
     }
 
     /// Returns the receiver and partial index for a list filtered by battle role.
