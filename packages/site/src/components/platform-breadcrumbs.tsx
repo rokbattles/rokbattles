@@ -31,6 +31,7 @@ const routes: Record<string, BreadcrumbRoute | undefined> = {
   "/loot-explorer/strange-incidents": { label: "Strange Incidents" },
   "/account": { label: "Account", href: null },
   ...Object.fromEntries(accountReportLinks.map(({ href, label }) => [href, { label }])),
+  "/account/olympian-arena/*": { label: "Battle Report" },
   "/account/pairings": { label: "Pairings" },
   "/account/pairings/*": { label: "Pairing Details" },
   "/account/loot": { label: "Loot", href: null },
@@ -85,7 +86,11 @@ export function PlatformBreadcrumbs({ pathname }: { pathname: string }) {
   const breadcrumbs = getBreadcrumbs(pathname);
   if (breadcrumbs.length === 0) return null;
 
-  if (pathname.startsWith("/report/") || pathname.startsWith("/account/pairings/")) {
+  if (
+    pathname.startsWith("/report/") ||
+    pathname.startsWith("/account/pairings/") ||
+    pathname.startsWith("/account/olympian-arena/")
+  ) {
     return (
       <Suspense fallback={<BreadcrumbTrail breadcrumbs={breadcrumbs} />}>
         <DetailBreadcrumbs breadcrumbs={breadcrumbs} />
@@ -114,7 +119,7 @@ function DetailBreadcrumbs({ breadcrumbs }: { breadcrumbs: Breadcrumb[] }) {
       parents = getBreadcrumbs(reportList?.href ?? "/");
       query.delete("from");
     }
-  } else {
+  } else if (current.path.startsWith("/account/pairings/")) {
     query.delete("tab");
     query.delete("loadout");
   }

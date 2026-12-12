@@ -9,6 +9,7 @@ export const accountReportLinks = [
   { source: "account-swarming", href: "/account/swarming", label: "Swarming" },
   { source: "account-rallies", href: "/account/rallies", label: "Rally" },
   { source: "account-garrisons", href: "/account/garrisons", label: "Garrison" },
+  { source: "account-olympian-arena", href: "/account/olympian-arena", label: "Olympian Arena" },
 ] as const;
 
 /** Preserves the list's filters and pagination in the report link. */

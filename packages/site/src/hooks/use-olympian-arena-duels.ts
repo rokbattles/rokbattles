@@ -1,7 +1,8 @@
 "use client";
 
-import { parseAsString, useQueryState } from "nuqs";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createSerializer, parseAsString, useQueryStates } from "nuqs";
+import { useEffect, useRef, useState } from "react";
+import { type ArenaResult, loadArenaReports } from "@/lib/olympian-arena-api";
 
 export type OlympianArenaParticipant = {
   primaryCommanderId: number | null;
@@ -31,142 +32,64 @@ type OlympianArenaApiResponse = {
   previousBefore: string | null;
 };
 
-type CursorRequest = {
-  after?: string;
-  before?: string;
+type DuelPage = ArenaResult<OlympianArenaApiResponse> & {
+  endpoint: string;
+  query: string;
 };
 
-export type UseOlympianArenaDuelsResult = {
-  data: OlympianArenaDuelSummary[];
-  loadedAt: Date | null;
-  loading: boolean;
-  error: string | null;
-  nextAfter: string | null;
-  previousBefore: string | null;
-  loadNextPage: () => Promise<void>;
-  loadPreviousPage: () => Promise<void>;
-};
+const cursorParams = { after: parseAsString, before: parseAsString };
+const serializeCursor = createSerializer(cursorParams);
 
-function buildQueryParams({ after, before }: CursorRequest = {}) {
-  const params = new URLSearchParams();
-
-  if (before) {
-    params.set("before", before);
-  } else if (after) {
-    params.set("after", after);
-  }
-
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
-
-export function useOlympianArenaDuels(): UseOlympianArenaDuelsResult {
-  const [data, setData] = useState<OlympianArenaDuelSummary[]>([]);
-  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [nextAfter, setNextAfter] = useState<string | null>(null);
-  const [previousBefore, setPreviousBefore] = useState<string | null>(null);
-  const [afterParam, setAfterParam] = useQueryState("after", parseAsString);
-  const [beforeParam, setBeforeParam] = useQueryState("before", parseAsString);
-  const requestIdRef = useRef(0);
-
-  const fetchPage = useCallback(async ({ after, before }: CursorRequest = {}) => {
-    const query = buildQueryParams({ after, before });
-    const res = await fetch(`/proxy/v1/reports/duelbattle2${query}`, {
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      throw new Error("Failed to fetch data");
-    }
-
-    return (await res.json()) as OlympianArenaApiResponse;
-  }, []);
+export function useOlympianArenaDuels(endpoint = "/proxy/v1/reports/duelbattle2") {
+  const [{ after, before }, setCursor] = useQueryStates(cursorParams);
+  const query = serializeCursor(before ? { before } : { after });
+  const previousEndpoint = useRef(endpoint);
+  const [page, setPage] = useState<DuelPage | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-
-    setLoading(true);
-
-    fetchPage(beforeParam ? { before: beforeParam } : afterParam ? { after: afterParam } : {})
-      .then((payload) => {
-        if (cancelled || requestId !== requestIdRef.current) {
-          return;
-        }
-
-        setData(payload.items);
-        setLoadedAt(new Date());
-        setNextAfter(payload.nextAfter);
-        setPreviousBefore(payload.previousBefore);
-        setError(null);
-      })
-      .catch((err) => {
-        if (cancelled || requestId !== requestIdRef.current) {
-          return;
-        }
-
-        const message = err instanceof Error ? err.message : "Failed to fetch data";
-        setError(message);
-        setData([]);
-        setNextAfter(null);
-        setPreviousBefore(null);
-      })
-      .finally(() => {
-        if (cancelled || requestId !== requestIdRef.current) {
-          return;
-        }
-
-        setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [afterParam, beforeParam, fetchPage]);
-
-  const loadNextPage = useCallback(async () => {
-    if (!nextAfter || loading) {
-      return;
+    // A cursor belongs to the governor whose duels supplied it.
+    if (previousEndpoint.current !== endpoint) {
+      previousEndpoint.current = endpoint;
+      if (query) {
+        void setCursor(null);
+        return;
+      }
     }
 
-    setLoading(true);
-    setError(null);
+    const controller = new AbortController();
+    void loadArenaReports<OlympianArenaApiResponse>(`${endpoint}${query}`, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted) setPage({ endpoint, query, ...result });
+      }
+    );
+    return () => controller.abort();
+  }, [endpoint, query, setCursor]);
+
+  const current = page?.endpoint === endpoint ? page : null;
+  const loading = current?.query !== query;
+  const nextAfter = current?.data?.nextAfter ?? null;
+  const previousBefore = current?.data?.previousBefore ?? null;
+
+  async function loadPage(after: string | null, before: string | null) {
+    if (loading || (!after && !before)) return;
+
     try {
-      await Promise.all([setBeforeParam(null), setAfterParam(nextAfter)]);
+      await setCursor({ after, before });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to fetch data";
-      setError(message);
-      setLoading(false);
+      const error = err instanceof Error ? err.message : "Failed to change page";
+      setPage({ endpoint, query, data: null, loadedAt: null, error });
     }
-  }, [loading, nextAfter, setAfterParam, setBeforeParam]);
-
-  const loadPreviousPage = useCallback(async () => {
-    if (!previousBefore || loading) {
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      await Promise.all([setAfterParam(null), setBeforeParam(previousBefore)]);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to fetch data";
-      setError(message);
-      setLoading(false);
-    }
-  }, [loading, previousBefore, setAfterParam, setBeforeParam]);
+  }
 
   return {
-    data,
-    loadedAt,
+    data: current?.data?.items ?? [],
+    pageQuery: current?.query ?? "",
+    loadedAt: current?.loadedAt ?? null,
     loading,
-    error,
+    error: current?.error ?? null,
     nextAfter,
     previousBefore,
-    loadNextPage,
-    loadPreviousPage,
+    loadNextPage: () => loadPage(nextAfter, null),
+    loadPreviousPage: () => loadPage(null, previousBefore),
   };
 }

@@ -11,15 +11,28 @@ use crate::routes::reports::common::map_context::BattleMapContext;
 
 pub(super) fn build_duelbattle2_list_pipeline(
     request: &DuelBattle2Request,
+    receiver: Option<&str>,
     fetch_limit: i64,
 ) -> Vec<Document> {
+    let mut rounds = doc! {
+        "sender.duel.team_id": { "$exists": true, "$ne": Bson::Null },
+        "metadata.mail_time": { "$exists": true, "$ne": Bson::Null },
+    };
+    let mut first_round = doc! {
+        "$expr": {
+            "$and": [
+                { "$eq": ["$sender.duel.team_id", "$$duel_id"] },
+                { "$eq": ["$metadata.mail_time", "$$first_mail_time"] },
+            ]
+        }
+    };
+    if let Some(receiver) = receiver {
+        rounds.insert("metadata.mail_receiver", receiver);
+        first_round.insert("metadata.mail_receiver", receiver);
+    }
+
     let mut pipeline = vec![
-        doc! {
-            "$match": {
-                "sender.duel.team_id": { "$exists": true, "$ne": Bson::Null },
-                "metadata.mail_time": { "$exists": true, "$ne": Bson::Null },
-            }
-        },
+        doc! { "$match": rounds },
         doc! {
             "$group": {
                 "_id": "$sender.duel.team_id",
@@ -67,16 +80,7 @@ pub(super) fn build_duelbattle2_list_pipeline(
                 "from": "mails_duelbattle2",
                 "let": { "duel_id": "$_id", "first_mail_time": "$first_mail_time" },
                 "pipeline": [
-                    {
-                        "$match": {
-                            "$expr": {
-                                "$and": [
-                                    { "$eq": ["$sender.duel.team_id", "$$duel_id"] },
-                                    { "$eq": ["$metadata.mail_time", "$$first_mail_time"] },
-                                ]
-                            }
-                        }
-                    },
+                    { "$match": first_round },
                     { "$sort": { "metadata.mail_time": 1 } },
                     {
                         "$project": {
@@ -252,9 +256,29 @@ mod tests {
     }
 
     #[test]
+    fn personal_duels_scope_both_totals_and_first_round_to_the_receiver() {
+        let request = super::DuelBattle2Request { before_cursor: None, after_cursor: Some(100) };
+        for receiver in [Some("player_123"), None] {
+            let pipeline = super::build_duelbattle2_list_pipeline(&request, receiver, 101);
+            let rounds = pipeline[0].get_document("$match").expect("match before grouping");
+            assert_eq!(rounds.get_str("metadata.mail_receiver").ok(), receiver);
+            let lookup = pipeline
+                .iter()
+                .find_map(|stage| stage.get_document("$lookup").ok())
+                .expect("first round lookup");
+            let first_round = lookup.get_array("pipeline").expect("lookup stages")[0]
+                .as_document()
+                .expect("lookup match stage")
+                .get_document("$match")
+                .expect("first round filter");
+            assert_eq!(first_round.get_str("metadata.mail_receiver").ok(), receiver);
+        }
+    }
+
+    #[test]
     fn arena_lookup_projects_server_from_the_first_report() {
         let request = super::DuelBattle2Request { before_cursor: None, after_cursor: None };
-        let pipeline = super::build_duelbattle2_list_pipeline(&request, 101);
+        let pipeline = super::build_duelbattle2_list_pipeline(&request, None, 101);
         let lookup = pipeline
             .iter()
             .find_map(|stage| stage.get_document("$lookup").ok())
@@ -271,7 +295,7 @@ mod tests {
     #[test]
     fn arena_counts_all_reports_in_a_duel_including_losses() {
         let request = super::DuelBattle2Request { before_cursor: None, after_cursor: None };
-        let pipeline = super::build_duelbattle2_list_pipeline(&request, 101);
+        let pipeline = super::build_duelbattle2_list_pipeline(&request, None, 101);
         let group = pipeline
             .iter()
             .find_map(|stage| stage.get_document("$group").ok())

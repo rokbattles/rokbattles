@@ -15,7 +15,7 @@ use reqwest::Url;
 
 use super::{
     governor::{bind, loot, resources},
-    reports::battle,
+    reports::{battle, duelbattle2},
 };
 use crate::{
     auth::AuthenticatedSession,
@@ -40,6 +40,11 @@ pub(super) fn router(mode: RateLimitMode) -> Router<Arc<AppState>> {
                 .route(
                     "/governors/{governor_id}/reports/battle/{report_id}",
                     get(battle::get_my_report),
+                )
+                .route("/governors/{governor_id}/reports/duelbattle2", get(duelbattle2::get_mine))
+                .route(
+                    "/governors/{governor_id}/reports/duelbattle2/{duel_id}",
+                    get(duelbattle2::get_my_duel),
                 )
                 .route("/governors/{governor_id}/loot/barbarians", get(loot::get_barbarians))
                 .route(
