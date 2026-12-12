@@ -19,11 +19,7 @@ use rokbattles_bson::{bson_to_f64, bson_to_i64};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::{error::ApiError, state::AppState};
-
-// DRASTC confidence is stored on a 0–10 scale.
-const SOC_MIN_DRASTC_CONFIDENCE: f64 = 4.0;
-const PRESOC_MIN_DRASTC_CONFIDENCE: f64 = 2.0;
+use crate::{db::ReportsStore, error::ApiError, state::AppState};
 
 const ARMAMENTS_YAML: &str = include_str!("../../../../../datasets/armaments.yaml");
 static ARMAMENT_MAXIMUMS: LazyLock<Option<BTreeMap<i64, f64>>> =
@@ -79,17 +75,46 @@ struct CategoryScore {
     score: f64,
 }
 
+struct CombatLabSeason<'a> {
+    pairings: &'a Collection<Document>,
+    rankings: &'a Collection<Document>,
+    // DRASTC confidence is stored on a 0–10 scale.
+    min_confidence: f64,
+}
+
+impl<'a> CombatLabSeason<'a> {
+    fn soc(store: &'a ReportsStore) -> Self {
+        Self {
+            pairings: store.precomputed_commander_pairings_v2_collection(),
+            rankings: store.precomputed_drastc_collection(),
+            min_confidence: 4.0,
+        }
+    }
+
+    fn pre_soc(store: &'a ReportsStore) -> Self {
+        Self {
+            pairings: store.precomputed_commander_pairings_v2_presoc_collection(),
+            rankings: store.precomputed_drastc_presoc_collection(),
+            min_confidence: 2.0,
+        }
+    }
+
+    fn pairing_drastc(&self, root: &Document) -> Result<Option<DrastcScore>, ApiError> {
+        let drastc = root.get("d").map(map_drastc).transpose()?;
+        Ok(drastc.filter(|score| score.confidence.score >= self.min_confidence))
+    }
+
+    fn rankings_filter(&self) -> Document {
+        doc! { "drastc.confidence.score": { "$gte": self.min_confidence } }
+    }
+}
+
 /// Return one completed compact Combat Lab generation.
 pub async fn get_pairing(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FxHashMap<String, String>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    pairing_response(
-        state.reports_store.precomputed_commander_pairings_v2_collection(),
-        &params,
-        SOC_MIN_DRASTC_CONFIDENCE,
-    )
-    .await
+    pairing_response(CombatLabSeason::soc(&state.reports_store), &params).await
 }
 
 /// Return one completed pre-SoC Combat Lab generation.
@@ -97,18 +122,12 @@ pub async fn get_pairing_presoc(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FxHashMap<String, String>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    pairing_response(
-        state.reports_store.precomputed_commander_pairings_v2_presoc_collection(),
-        &params,
-        PRESOC_MIN_DRASTC_CONFIDENCE,
-    )
-    .await
+    pairing_response(CombatLabSeason::pre_soc(&state.reports_store), &params).await
 }
 
 async fn pairing_response(
-    collection: &Collection<Document>,
+    season: CombatLabSeason<'_>,
     params: &FxHashMap<String, String>,
-    min_confidence: f64,
 ) -> Result<impl IntoResponse + use<>, ApiError> {
     let primary = parse_required_i64(params, "primary")?;
     let secondary = parse_required_i64(params, "secondary")?;
@@ -116,6 +135,7 @@ async fn pairing_response(
         return Err(ApiError::bad_request("Commanders must be different"));
     }
 
+    let collection = season.pairings;
     let root_options =
         FindOneOptions::builder().projection(doc! { "_id": 0 }).sort(doc! { "g": -1 }).build();
     let Some(root) = collection
@@ -134,7 +154,7 @@ async fn pairing_response(
         .get_array("r")
         .cloned()
         .map_err(|error| ApiError::internal(format!("invalid Combat Lab summaries: {error}")))?;
-    let drastc = pairing_drastc(&root, min_confidence)?;
+    let drastc = season.pairing_drastc(&root)?;
     let armament_maximums = ARMAMENT_MAXIMUMS
         .as_ref()
         .ok_or_else(|| ApiError::internal("invalid embedded armament dataset"))?;
@@ -179,12 +199,7 @@ pub async fn get_rankings(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FxHashMap<String, String>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    rankings_response(
-        state.reports_store.precomputed_drastc_collection(),
-        &params,
-        SOC_MIN_DRASTC_CONFIDENCE,
-    )
-    .await
+    rankings_response(CombatLabSeason::soc(&state.reports_store), &params).await
 }
 
 /// Return pre-SoC DRASTC rankings.
@@ -192,23 +207,17 @@ pub async fn get_rankings_presoc(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FxHashMap<String, String>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    rankings_response(
-        state.reports_store.precomputed_drastc_presoc_collection(),
-        &params,
-        PRESOC_MIN_DRASTC_CONFIDENCE,
-    )
-    .await
+    rankings_response(CombatLabSeason::pre_soc(&state.reports_store), &params).await
 }
 
 async fn rankings_response(
-    collection: &Collection<Document>,
+    season: CombatLabSeason<'_>,
     params: &FxHashMap<String, String>,
-    min_confidence: f64,
 ) -> Result<impl IntoResponse + use<>, ApiError> {
     let request = parse_rankings_request(params)?;
-    let collection = collection.clone_with_type::<RawCombatLabRankingDocument>();
+    let collection = season.rankings.clone_with_type::<RawCombatLabRankingDocument>();
     let cursor = collection
-        .find(doc! { "drastc.confidence.score": { "$gte": min_confidence } })
+        .find(season.rankings_filter())
         .with_options(rankings_find_options(request))
         .await
         .map_err(internal_mongo)?;
@@ -331,11 +340,6 @@ fn append_chunk(kind: i64, values: &[Bson], performance: &mut Vec<Bson>, loadout
         2 => loadouts.extend(values.iter().cloned()),
         _ => {}
     }
-}
-
-fn pairing_drastc(root: &Document, min_confidence: f64) -> Result<Option<DrastcScore>, ApiError> {
-    let drastc = root.get("d").map(map_drastc).transpose()?;
-    Ok(drastc.filter(|score| score.confidence.score >= min_confidence))
 }
 
 fn map_drastc(value: &Bson) -> Result<DrastcScore, ApiError> {
@@ -570,25 +574,33 @@ mod tests {
         assert_eq!(score.confidence.unique_governors, 20);
     }
 
-    #[test]
-    fn pairing_drastc_uses_inclusive_season_thresholds() {
-        let thresholds =
-            [(SOC_MIN_DRASTC_CONFIDENCE, 4.0_f64), (PRESOC_MIN_DRASTC_CONFIDENCE, 2.0)];
-        for (minimum, cutoff) in thresholds {
+    #[tokio::test]
+    async fn pairings_and_rankings_use_the_same_inclusive_season_thresholds() {
+        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1")
+            .await
+            .expect("construct client without connecting");
+        let store = ReportsStore::new(client.database("unused"));
+        for (season, suffix, cutoff) in [
+            (CombatLabSeason::soc(&store), "", 4.0_f64),
+            (CombatLabSeason::pre_soc(&store), "_presoc", 2.0),
+        ] {
+            assert_eq!(season.pairings.name(), format!("g_rok_prec_cmdr_pairings_v2{suffix}"));
+            assert_eq!(season.rankings.name(), format!("g_rok_prec_drastc{suffix}"));
+            assert_eq!(
+                season.rankings_filter(),
+                doc! { "drastc.confidence.score": { "$gte": cutoff } }
+            );
+
             let visible = |confidence| {
                 let root = doc! { "d": compact_drastc(confidence) };
-                pairing_drastc(&root, minimum).expect("DRASTC").is_some()
+                season.pairing_drastc(&root).expect("DRASTC").is_some()
             };
 
+            assert!(season.pairing_drastc(&doc! {}).expect("missing DRASTC").is_none());
             assert!(!visible(cutoff.next_down()));
             assert!(visible(cutoff));
             assert!(visible(cutoff.next_up()));
         }
-    }
-
-    #[test]
-    fn pairing_without_drastc_keeps_the_score_absent() {
-        assert!(pairing_drastc(&doc! {}, SOC_MIN_DRASTC_CONFIDENCE).expect("pairing").is_none());
     }
 
     #[test]
