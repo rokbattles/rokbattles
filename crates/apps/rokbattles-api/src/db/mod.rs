@@ -14,7 +14,7 @@ pub use auth_store::{
     ListedSessionRecord, MongoAuthStore, NewSessionRecord, OAuthStateRecord, SessionPlatform,
     SessionRecord, UserRecord,
 };
-pub(crate) use battle_list_index::{BattleListIndex, home_roles, season_range};
+pub(crate) use battle_list_index::{BattleListIndex, EarlyKvkSeason, home_roles, season_range};
 pub use developer_apps_store::DeveloperAppsStore;
 pub(crate) use developer_apps_store::{
     DEVELOPER_APPS_COLLECTION, DeveloperApp, DeveloperAppGeneralSettings, DeveloperAppSettings,

@@ -7,9 +7,26 @@ use mongodb::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EarlyKvkSeason {
+    One,
+    Two,
+    Three,
+}
+
+impl EarlyKvkSeason {
+    pub(crate) const fn base(self) -> &'static str {
+        match self {
+            Self::One => "1",
+            Self::Two => "2",
+            Self::Three => "3",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BattleListIndex {
     Pvp,
-    EarlyKvk,
+    EarlyKvk(EarlyKvkSeason),
     Ark,
     Home,
     Strife,
@@ -39,7 +56,9 @@ impl BattleListIndex {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Pvp => "battle_time_pvp",
-            Self::EarlyKvk => "battle_time_early_kvk_pvp",
+            Self::EarlyKvk(EarlyKvkSeason::One) => "battle_time_kvk_1_pvp",
+            Self::EarlyKvk(EarlyKvkSeason::Two) => "battle_time_kvk_2_pvp",
+            Self::EarlyKvk(EarlyKvkSeason::Three) => "battle_time_kvk_3_pvp",
             Self::Ark => "battle_ark_time_session",
             Self::Home => "battle_time_home_pvp",
             // Keep the existing index name on upgrades.
@@ -94,7 +113,7 @@ impl BattleListIndex {
                 });
                 keys
             }
-            Self::Home | Self::EarlyKvk | Self::Rally | Self::Garrison | Self::Building => {
+            Self::Home | Self::EarlyKvk(_) | Self::Rally | Self::Garrison | Self::Building => {
                 let mut keys = doc! { "metadata.mail_time": -1 };
                 // Keep scalar predicates ahead of the multikey opponent fields.
                 // Otherwise even a simple map filter can scan every opponent.
@@ -110,9 +129,6 @@ impl BattleListIndex {
                         "sender.alliance_building_id": 1,
                         "opponents.alliance_building_id": 1,
                     });
-                }
-                if self == Self::EarlyKvk {
-                    keys.insert("sender.server_season", 1);
                 }
                 keys.extend(doc! {
                     "sender.commanders.primary.id": 1,
@@ -131,12 +147,12 @@ impl BattleListIndex {
             Self::Pvp | Self::OpponentPair | Self::OpponentPrimary | Self::OpponentSecondary => {
                 return filter;
             }
-            Self::EarlyKvk => {
+            // The time key leads each scan. A separate partial range per season
+            // keeps rare or empty searches from scanning the other two seasons.
+            Self::EarlyKvk(season) => {
                 filter.insert("metadata.kvk", true);
-                ["1", "2", "3"]
-                    .into_iter()
-                    .map(|base| doc! { "sender.server_season": season_range(base) })
-                    .collect()
+                filter.insert("sender.server_season", season_range(season.base()));
+                return filter;
             }
             Self::Ark => return doc! { "metadata.mail_role": "dungeon" },
             Self::Home => {
@@ -171,7 +187,9 @@ impl BattleListIndex {
     pub(super) fn models() -> impl Iterator<Item = IndexModel> {
         [
             Self::Pvp,
-            Self::EarlyKvk,
+            Self::EarlyKvk(EarlyKvkSeason::One),
+            Self::EarlyKvk(EarlyKvkSeason::Two),
+            Self::EarlyKvk(EarlyKvkSeason::Three),
             Self::Ark,
             Self::Home,
             Self::Strife,
@@ -219,7 +237,9 @@ mod tests {
         let secondary = "opponents.commanders.secondary.id";
         for (index, prefix) in [
             (Pvp, &[][..]),
-            (EarlyKvk, &[]),
+            (EarlyKvk(EarlyKvkSeason::One), &[]),
+            (EarlyKvk(EarlyKvkSeason::Two), &[]),
+            (EarlyKvk(EarlyKvkSeason::Three), &[]),
             (Ark, &["metadata.mail_role"]),
             (Home, &[]),
             (Strife, &[]),
@@ -235,6 +255,24 @@ mod tests {
                 keys.keys().take_while(|key| *key != "metadata.mail_time").collect();
             assert_eq!(before_time, prefix, "{index:?}");
             assert_eq!(keys.get_i32("metadata.mail_time").unwrap(), -1, "{index:?}");
+        }
+    }
+
+    #[test]
+    fn early_season_indexes_cover_one_season_and_its_dotted_variants() {
+        for (season, base, end) in [
+            (EarlyKvkSeason::One, "1", "1/"),
+            (EarlyKvkSeason::Two, "2", "2/"),
+            (EarlyKvkSeason::Three, "3", "3/"),
+        ] {
+            assert_eq!(
+                BattleListIndex::EarlyKvk(season).partial_filter(),
+                doc! {
+                    "opponents.player_id": { "$gt": 0 },
+                    "metadata.kvk": true,
+                    "sender.server_season": { "$gte": base, "$lt": end },
+                }
+            );
         }
     }
 

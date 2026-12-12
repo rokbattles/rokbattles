@@ -83,9 +83,7 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
 
     if let Some(filter_subtype) = request.filter_subtype {
         let condition = match filter_subtype {
-            ReportsFilterSubtype::KvkSeason1 => build_server_season_condition("1"),
-            ReportsFilterSubtype::KvkSeason2 => build_server_season_condition("2"),
-            ReportsFilterSubtype::KvkSeason3 => build_server_season_condition("3"),
+            ReportsFilterSubtype::EarlyKvk(season) => build_server_season_condition(season.base()),
             ReportsFilterSubtype::KvkSeasonOfConquest => build_server_season_condition("100"),
             ReportsFilterSubtype::ArkGoldenBattleground => {
                 build_ark_session_condition(Some("ab"), Some(""))

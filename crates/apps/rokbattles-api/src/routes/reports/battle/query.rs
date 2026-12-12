@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use crate::{
-    db::{BattleListIndex, ReceiverCombatIndex},
+    db::{BattleListIndex, EarlyKvkSeason, ReceiverCombatIndex},
     error::ApiError,
     routes::reports::common::query::parse_optional_i64,
 };
@@ -16,9 +16,7 @@ pub(crate) enum ReportsFilterType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReportsFilterSubtype {
-    KvkSeason1,
-    KvkSeason2,
-    KvkSeason3,
+    EarlyKvk(EarlyKvkSeason),
     KvkSeasonOfConquest,
     ArkGoldenBattleground,
     ArkSilverBattleground,
@@ -100,20 +98,11 @@ impl ReportsRequest {
             return Some(BattleListIndex::Rally);
         }
 
-        match self.filter_type {
-            Some(ReportsFilterType::Ark) => Some(BattleListIndex::Ark),
-            Some(ReportsFilterType::Home) => Some(BattleListIndex::Home),
-            Some(ReportsFilterType::Kvk)
-                if matches!(
-                    self.filter_subtype,
-                    Some(
-                        ReportsFilterSubtype::KvkSeason1
-                            | ReportsFilterSubtype::KvkSeason2
-                            | ReportsFilterSubtype::KvkSeason3
-                    )
-                ) =>
-            {
-                Some(BattleListIndex::EarlyKvk)
+        match (self.filter_type, self.filter_subtype) {
+            (Some(ReportsFilterType::Ark), _) => Some(BattleListIndex::Ark),
+            (Some(ReportsFilterType::Home), _) => Some(BattleListIndex::Home),
+            (Some(ReportsFilterType::Kvk), Some(ReportsFilterSubtype::EarlyKvk(season))) => {
+                Some(BattleListIndex::EarlyKvk(season))
             }
             // Either-side lookups can merge the two ordered commander scans.
             _ if self.commanders.is_some() => None,
@@ -237,9 +226,11 @@ fn parse_filter_subtype(
     };
 
     let parsed = match (filter_type, value) {
-        (Some(ReportsFilterType::Kvk), "1") => ReportsFilterSubtype::KvkSeason1,
-        (Some(ReportsFilterType::Kvk), "2") => ReportsFilterSubtype::KvkSeason2,
-        (Some(ReportsFilterType::Kvk), "3") => ReportsFilterSubtype::KvkSeason3,
+        (Some(ReportsFilterType::Kvk), "1") => ReportsFilterSubtype::EarlyKvk(EarlyKvkSeason::One),
+        (Some(ReportsFilterType::Kvk), "2") => ReportsFilterSubtype::EarlyKvk(EarlyKvkSeason::Two),
+        (Some(ReportsFilterType::Kvk), "3") => {
+            ReportsFilterSubtype::EarlyKvk(EarlyKvkSeason::Three)
+        }
         (Some(ReportsFilterType::Kvk), "100") => ReportsFilterSubtype::KvkSeasonOfConquest,
         (Some(ReportsFilterType::Ark), "1") => ReportsFilterSubtype::ArkGoldenBattleground,
         (Some(ReportsFilterType::Ark), "6") => ReportsFilterSubtype::ArkSilverBattleground,

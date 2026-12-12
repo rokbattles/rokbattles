@@ -309,9 +309,9 @@ mod tests {
     fn subtype_indexes_are_scoped_to_their_feed() {
         for (kind, subtype, index) in [
             ("ark", "1", "battle_ark_time_session"),
-            ("kvk", "1", "battle_time_early_kvk_pvp"),
-            ("kvk", "2", "battle_time_early_kvk_pvp"),
-            ("kvk", "3", "battle_time_early_kvk_pvp"),
+            ("kvk", "1", "battle_time_kvk_1_pvp"),
+            ("kvk", "2", "battle_time_kvk_2_pvp"),
+            ("kvk", "3", "battle_time_kvk_3_pvp"),
             ("kvk", "100", "battle_time_pvp"),
         ] {
             let params = FxHashMap::from_iter([
