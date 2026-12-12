@@ -17,7 +17,7 @@ use self::{
     detail_mapper::{
         build_battle_detail_filter, build_battle_detail_projection, map_battle_detail_document,
     },
-    list_mapper::{build_report_dedupe_key, map_battle_list_document},
+    list_mapper::{build_report_dedupe_key, map_matching_battle_list_document},
     match_builder::build_reports_match,
     query::{ReportsRequest, parse_reports_request},
     types::{ReportByIdResponse, ReportRowWithCursor, ReportsResponse},
@@ -88,7 +88,7 @@ async fn load_reports(
     let mut rows: Vec<ReportRowWithCursor> = Vec::new();
     while let Some(next) = cursor.next().await {
         let document = next.map_err(|error| ApiError::internal(error.to_string()))?;
-        let Some(row) = map_battle_list_document(&document) else {
+        let Some(row) = map_matching_battle_list_document(&document, request.commanders) else {
             continue;
         };
         let dedupe_key = build_report_dedupe_key(&document)

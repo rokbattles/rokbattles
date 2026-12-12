@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     commander_skins::map_commander_skins,
+    query::CommanderPair,
     types::{
         ReportListItem, ReportListParticipant, ReportRowWithCursor, ReportSummary,
         ReportSummaryEntry, ReportTimeline, TimelineSample,
@@ -168,12 +169,35 @@ fn has_garrison_field(participant: &Document) -> bool {
 }
 
 pub(crate) fn map_battle_list_document(document: &Document) -> Option<ReportRowWithCursor> {
+    map_matching_battle_list_document(document, None)
+}
+
+fn matches_pair(march: &Document, pair: CommanderPair) -> bool {
+    pair.primary.is_none_or(|id| nested_i64(march, &["commanders", "primary", "id"]) == Some(id))
+        && pair
+            .secondary
+            .is_none_or(|id| nested_i64(march, &["commanders", "secondary", "id"]) == Some(id))
+}
+
+pub(super) fn map_matching_battle_list_document(
+    document: &Document,
+    commanders: Option<CommanderPair>,
+) -> Option<ReportRowWithCursor> {
     let mail_id = nested_str(document, &["metadata", "mail_id"])?.to_string();
     let mail_time = nested_i64(document, &["metadata", "mail_time"])?;
 
     let opponents = extract_opponents(document);
     let valid_opponents = get_valid_sorted_opponents(&opponents);
-    let preferred_opponent = select_preferred_opponent(&valid_opponents)?;
+    // When a different opponent made this report match, show that march in
+    // the list. Counts, summaries and deduplication still use the whole report.
+    let preferred_opponent = match commanders {
+        Some(pair)
+            if !nested_document(document, &["sender"]).is_some_and(|s| matches_pair(s, pair)) =>
+        {
+            valid_opponents.iter().copied().find(|opponent| matches_pair(opponent, pair))?
+        }
+        _ => select_preferred_opponent(&valid_opponents)?,
+    };
 
     let sender_summary = resolve_summary_entry(document, "sender", &opponents);
     let opponent_summary = resolve_summary_entry(document, "opponent", &opponents);
@@ -689,6 +713,36 @@ mod tests {
         assert_eq!(compute_trade_percent(500, 250), 200);
         assert_eq!(compute_trade_percent(0, 0), 100);
         assert_eq!(compute_trade_percent(500, 0), 0);
+    }
+
+    #[test]
+    fn list_shows_the_matching_march_without_changing_the_battle_totals() {
+        let document = doc! {
+            "metadata": { "mail_id": "many", "mail_time": 100 },
+            "sender": { "commanders": { "primary": { "id": 1 }, "secondary": { "id": 2 } } },
+            "opponents": [
+                { "player_id": 0, "commanders": { "primary": { "id": 3 }, "secondary": { "id": 4 } } },
+                { "player_id": 10, "structure_id": 42, "commanders": { "primary": { "id": 3 }, "secondary": { "id": 5 } } },
+                { "player_id": 20, "commanders": { "primary": { "id": 6, "awakened": true }, "secondary": { "id": 4 } } },
+            ],
+            "summary": { "opponent": { "dead": 123, "severely_wounded": 456 } },
+        };
+        let row = |primary, secondary| {
+            map_matching_battle_list_document(&document, Some(CommanderPair { primary, secondary }))
+        };
+
+        assert!(row(Some(3), Some(4)).is_none(), "NPC and split opponent matches do not count");
+        assert!(row(Some(1), Some(4)).is_none(), "the two sides cannot supply one commander each");
+        let sender = row(Some(1), Some(2)).expect("sender pair");
+        assert_eq!(sender.item.opponent.primary_commander_id, 3);
+        for (primary, secondary) in [(Some(6), Some(4)), (Some(6), None), (None, Some(4))] {
+            let matched = row(primary, secondary).expect("matching player march");
+            assert_eq!(matched.item.opponent.primary_commander_id, 6);
+            assert_eq!(matched.item.opponent.primary_commander_awakened, Some(true));
+            assert_eq!(matched.item.opponent.secondary_commander_id, 4);
+            assert_eq!(matched.item.battles, 2);
+            assert_eq!(matched.item.kill_count, 579);
+        }
     }
 
     #[test]

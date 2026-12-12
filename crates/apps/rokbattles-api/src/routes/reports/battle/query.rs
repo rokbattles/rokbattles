@@ -53,6 +53,12 @@ pub(crate) enum ReceiverBattleKind {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(super) struct CommanderPair {
+    pub primary: Option<i64>,
+    pub secondary: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct ReportsRequest {
     pub before_cursor: Option<i64>,
     pub after_cursor: Option<i64>,
@@ -61,6 +67,7 @@ pub(crate) struct ReportsRequest {
     pub player_id: Option<i64>,
     pub receiver_id: Option<i64>,
     pub receiver_kind: Option<ReceiverBattleKind>,
+    pub(super) commanders: Option<CommanderPair>,
     pub sender_primary_commander_id: Option<i64>,
     pub sender_secondary_commander_id: Option<i64>,
     pub opponent_primary_commander_id: Option<i64>,
@@ -112,6 +119,8 @@ impl ReportsRequest {
             {
                 Some(BattleListIndex::EarlyKvk)
             }
+            // Either-side lookups can merge the two ordered commander scans.
+            _ if self.commanders.is_some() => None,
             _ => match (
                 self.sender_primary_commander_id,
                 self.opponent_primary_commander_id,
@@ -168,6 +177,13 @@ pub(crate) fn parse_reports_request(
     if receiver_id.is_some_and(|id| id <= 0) {
         return Err(ApiError::bad_request("Invalid receiver governor id"));
     }
+    let primary =
+        parse_optional_i64(params.get("pc").map(String::as_str), "Invalid primary commander id")?;
+    let secondary =
+        parse_optional_i64(params.get("sc").map(String::as_str), "Invalid secondary commander id")?;
+    if primary.is_some_and(|id| id <= 0) || secondary.is_some_and(|id| id <= 0) {
+        return Err(ApiError::bad_request("Invalid commander id"));
+    }
     let sender_primary_commander_id = parse_optional_i64(
         params.get("spc").map(String::as_str),
         "Invalid sender primary commander id",
@@ -184,6 +200,17 @@ pub(crate) fn parse_reports_request(
         params.get("osc").map(String::as_str),
         "Invalid opponent secondary commander id",
     )?;
+
+    let commanders =
+        (primary.is_some() || secondary.is_some()).then_some(CommanderPair { primary, secondary });
+    if commanders.is_some()
+        && (sender_primary_commander_id.is_some()
+            || sender_secondary_commander_id.is_some()
+            || opponent_primary_commander_id.is_some()
+            || opponent_secondary_commander_id.is_some())
+    {
+        return Err(ApiError::bad_request("Choose either side or specific sides for commanders"));
+    }
 
     let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?
         .unwrap_or(ReportsFilterSide::None);
@@ -238,6 +265,7 @@ pub(crate) fn parse_reports_request(
         player_id,
         receiver_id,
         receiver_kind,
+        commanders,
         sender_primary_commander_id,
         sender_secondary_commander_id,
         opponent_primary_commander_id,
@@ -346,6 +374,23 @@ fn selection_has_side(selection: ReportsFilterSide, side: ReportsFilterSide) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_or_ambiguous_commander_filters() {
+        for slot in ["pc", "sc"] {
+            for id in ["", "0", "-1", "3.5", "bad", "9223372036854775808"] {
+                parse_reports_request(&FxHashMap::from_iter([(slot.to_owned(), id.to_owned())]))
+                    .expect_err("commander ids must be positive integers");
+            }
+            for legacy in ["spc", "ssc", "opc", "osc"] {
+                parse_reports_request(&FxHashMap::from_iter([
+                    (slot.to_owned(), "3".to_owned()),
+                    (legacy.to_owned(), "545".to_owned()),
+                ]))
+                .expect_err("a link should describe one commander search");
+            }
+        }
+    }
 
     #[test]
     fn parses_receiver_governor_id_separately_from_participant() {

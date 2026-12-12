@@ -46,6 +46,23 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         });
     }
 
+    if let Some(pair) = request.commanders {
+        // A pair belongs to one march. Splitting this into two independent
+        // predicates would allow the sender and an opponent to supply one each.
+        let mut sender = Document::new();
+        let mut opponent = Document::new();
+        if let Some(id) = pair.primary {
+            sender.insert("sender.commanders.primary.id", id);
+            opponent.insert("commanders.primary.id", id);
+        }
+        if let Some(id) = pair.secondary {
+            sender.insert("sender.commanders.secondary.id", id);
+            opponent.insert("commanders.secondary.id", id);
+        }
+        match_pipeline.push(doc! { "$or": [sender, build_player_opponent_condition(opponent)] });
+    }
+
+    // Preserve the independent side and opponent slot semantics of shared links.
     if let Some(commander_id) = request.sender_primary_commander_id {
         match_pipeline.push(doc! { "sender.commanders.primary.id": commander_id });
     }
@@ -348,6 +365,50 @@ mod tests {
 
     use super::*;
     use crate::routes::reports::battle::query::parse_reports_request;
+
+    #[test]
+    fn either_side_keeps_both_commander_slots_on_one_player_march() {
+        for (key, path) in [("pc", "primary"), ("sc", "secondary")] {
+            let params = FxHashMap::from_iter([(key.to_owned(), "545".to_owned())]);
+            let request = parse_reports_request(&params).expect("valid single slot");
+            assert_eq!(request.public_feed_index(), None);
+            let filter = build_reports_match(&request);
+            assert!(match_conditions(&filter).contains(&Bson::Document(doc! {
+                "$or": [
+                    { format!("sender.commanders.{path}.id"): 545_i64 },
+                    { "opponents": { "$elemMatch": {
+                        "player_id": { "$gt": 0 }, format!("commanders.{path}.id"): 545_i64,
+                    } } }
+                ]
+            })));
+        }
+
+        let request = parse_reports_request(&FxHashMap::from_iter([
+            ("pc".to_owned(), "545".to_owned()),
+            ("sc".to_owned(), "185".to_owned()),
+            ("gs".to_owned(), "both".to_owned()),
+        ]))
+        .expect("valid commander pair and garrison");
+        let pair = doc! {
+            "$or": [
+                { "sender.commanders.primary.id": 545_i64, "sender.commanders.secondary.id": 185_i64 },
+                { "opponents": { "$elemMatch": {
+                    "player_id": { "$gt": 0 },
+                    "commanders.primary.id": 545_i64,
+                    "commanders.secondary.id": 185_i64,
+                } } },
+            ]
+        };
+        let filter = build_reports_match(&request);
+        let branches = filter.get_array("$or").expect("branches");
+        assert_eq!(branches.len(), 4);
+        for branch in branches {
+            assert!(
+                match_conditions(branch.as_document().expect("role"))
+                    .contains(&Bson::Document(pair.clone()))
+            );
+        }
+    }
 
     #[test]
     fn open_field_excludes_rally_and_garrison_battles() {
