@@ -4,7 +4,7 @@ use mongodb::{
     bson::{Bson, Document},
 };
 use rokbattles_bson::{bson_to_f64, bson_to_i64};
-use rokbattles_drastc::{DrastcReferenceRanges, ReferenceRange};
+use rokbattles_drastc::{DrastcConfidence, DrastcReferenceRanges, ReferenceRange};
 
 use super::{
     model::{DrastcAggregation, PairingKey, PairingRawTotals},
@@ -15,11 +15,17 @@ use crate::{combat_lab_season::CombatLabSeason, error::JobsError};
 pub(super) async fn read_drastc_aggregation(
     source: &Collection<Document>,
     commander_ids: &[i64],
+    supported_pairings: &[PairingKey],
     cutoff_mail_time: i64,
     season: CombatLabSeason,
 ) -> Result<DrastcAggregation, JobsError> {
     let mut cursor = source
-        .aggregate(build_drastc_pipeline(commander_ids, cutoff_mail_time, season))
+        .aggregate(build_drastc_pipeline(
+            commander_ids,
+            supported_pairings,
+            cutoff_mail_time,
+            season,
+        ))
         .allow_disk_use(true)
         .hint(season.source_hint())
         .await?;
@@ -43,6 +49,19 @@ fn merge_result(aggregation: &mut DrastcAggregation, document: &Document) {
 
     if let Ok(observed) = document.get_document("observed") {
         aggregation.observed.insert(key, map_raw_totals(observed));
+    } else if let (Some(battles), Some(governors), Some(squares)) = (
+        direct_i64(document, "total_battles"),
+        direct_i64(document, "unique_governors"),
+        direct_f64(document, "governor_battles_squared_sum"),
+    ) {
+        aggregation.confidences.insert(
+            key,
+            DrastcConfidence::from_governor_distribution(
+                u64::try_from(battles).unwrap_or_default(),
+                u64::try_from(governors).unwrap_or_default(),
+                squares,
+            ),
+        );
     }
     if let Ok(ranges) = document.get_document("reference_ranges")
         && let Some(ranges) = map_reference_ranges(ranges)
@@ -117,6 +136,87 @@ mod tests {
     use mongodb::bson::doc;
 
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
+    async fn mixed_reports_exclude_swarming_senders_but_keep_open_field_opponents() {
+        let sender = PairingKey { primary_commander_id: 3, secondary_commander_id: 6 };
+        let opponent = PairingKey { primary_commander_id: 6, secondary_commander_id: 3 };
+        for season in [CombatLabSeason::Soc, CombatLabSeason::PreSoc] {
+            let pipeline = build_drastc_pipeline(&[3, 6], &[opponent], 0, season);
+            let mut result = DrastcAggregation::default();
+            for row in crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await {
+                merge_result(&mut result, &row);
+            }
+
+            // Both pairs inform reference ranges. Only the supported one contributes confidence.
+            assert_eq!(result.observed.len(), 2);
+            assert_eq!(result.observed[&sender].total_battles, 1);
+            assert_eq!(result.observed[&opponent].total_battles, 2);
+            assert_eq!(result.confidences.len(), 1);
+            assert_eq!(result.confidences[&opponent].unique_governors, 1);
+            assert_eq!(result.confidences[&opponent].effective_governors, 1.0);
+        }
+    }
+
+    #[test]
+    fn incomplete_governor_counts_do_not_replace_observations_or_create_confidence() {
+        let key = PairingKey { primary_commander_id: 3, secondary_commander_id: 6 };
+        let mut result = DrastcAggregation::default();
+        merge_result(
+            &mut result,
+            &doc! {
+                "primary_commander_id": 3,
+                "secondary_commander_id": 6,
+                "observed": { "total_battles": 10, "kill_points_gained": 750 },
+                "reference_ranges": { "samples": 5, "damage": [10.0, 25.0] },
+            },
+        );
+
+        let counts = doc! {
+            "primary_commander_id": 3,
+            "secondary_commander_id": 6,
+            "total_battles": 10,
+            "unique_governors": 2,
+            "governor_battles_squared_sum": 50,
+        };
+        for field in counts.keys() {
+            let mut partial = counts.clone();
+            partial.remove(field);
+            merge_result(&mut result, &partial);
+        }
+        assert!(result.confidences.is_empty());
+        assert_eq!(result.observed.len(), 1);
+        assert_eq!(result.observed[&key].kill_points_gained, 750);
+        assert_eq!(result.reference_ranges.damage, ReferenceRange::new(5, 10.0, 25.0));
+    }
+
+    #[test]
+    fn confidence_and_observations_for_the_same_pair_merge_in_either_order() {
+        let key = PairingKey { primary_commander_id: 595, secondary_commander_id: 596 };
+        let observed = doc! {
+            "primary_commander_id": 595_i64,
+            "secondary_commander_id": 596_i64,
+            "observed": { "total_battles": 111_512_i64 },
+        };
+        let confidence = doc! {
+            "primary_commander_id": 595_i64,
+            "secondary_commander_id": 596_i64,
+            "total_battles": 111_512_i64,
+            "unique_governors": 816_i64,
+            "governor_battles_squared_sum": 437_627_902_i64,
+        };
+        for rows in [[&observed, &confidence], [&confidence, &observed]] {
+            let mut result = DrastcAggregation::default();
+            for row in rows {
+                merge_result(&mut result, row);
+            }
+            assert_eq!(result.observed[&key].total_battles, 111_512);
+            let confidence = &result.confidences[&key];
+            assert_eq!(confidence.unique_governors, 816);
+            assert!((confidence.effective_governors - 28.41).abs() < 0.005);
+        }
+    }
 
     #[test]
     fn merge_result_maps_observed_totals_and_reference_ranges() {

@@ -663,6 +663,148 @@ impl<'a> BulkWriter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat_lab_pipeline::TEST_MAIL_MS;
+
+    // Six fights from aggregate_test_battles. One lasts two seconds and the other
+    // five each use the one-second fallback for rate calculations.
+    fn daily_scenario_rows() -> [(PairingKey, [[i64; 11]; 5]); 2] {
+        let day = TEST_MAIL_MS - TEST_MAIL_MS % model::DAY_MS;
+        [
+            (
+                PairingKey { primary: 3, secondary: 6 },
+                [
+                    [day, 0, 6, 900, 480, 54, 30, 2_000, 7_000, 54, 42],
+                    [day, 1, 1, 150, 80, 9, 5, 0, 1_000, 9, 7],
+                    [day, 2, 3, 450, 240, 27, 15, 2_000, 4_000, 27, 21],
+                    [day, 3, 1, 150, 80, 9, 5, 0, 1_000, 9, 7],
+                    [day, 4, 1, 150, 80, 9, 5, 0, 1_000, 9, 7],
+                ],
+            ),
+            (
+                PairingKey { primary: 6, secondary: 3 },
+                [
+                    [day, 0, 6, 480, 900, 30, 54, 2_000, 7_000, 30, 72],
+                    [day, 1, 2, 160, 300, 10, 18, 0, 2_000, 10, 24],
+                    [day, 2, 2, 160, 300, 10, 18, 0, 2_000, 10, 24],
+                    [day, 3, 1, 80, 150, 5, 9, 2_000, 2_000, 5, 12],
+                    [day, 4, 1, 80, 150, 5, 9, 0, 1_000, 5, 12],
+                ],
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
+    async fn daily_totals_include_each_fight_once_and_keep_duration_fallbacks() {
+        for season in [CombatLabSeason::Soc, CombatLabSeason::PreSoc] {
+            let pipeline = performance_pipeline(&[3, 6], TEST_MAIL_MS, TEST_MAIL_MS + 1, season);
+            let rows = crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await;
+            assert_eq!(rows.len(), 2);
+            for (key, expected) in daily_scenario_rows() {
+                let row = rows.iter().find(|row| pairing_key(row, "p", "s") == Some(key)).unwrap();
+                let mut actual = row.get_array("v").unwrap().clone();
+                actual.sort_by_key(|row| row.as_array().unwrap()[1].as_i64().unwrap());
+                assert_eq!(actual, expected.map(|fields| Bson::from(fields.to_vec())));
+            }
+        }
+    }
+
+    #[test]
+    fn daily_scenarios_merge_across_chunks_without_counting_a_governor_twice() {
+        for (pairing, rows) in daily_scenario_rows() {
+            let today = rows[0][0];
+            let cutoffs = range_cutoffs(today);
+            let mut roots = BTreeMap::new();
+            let mut governors = FxHashMap::default();
+
+            // The same governor appears in two chunks. Process the newer chunk first.
+            for day in [today, today - PERFORMANCE_CHUNK_MS] {
+                let month = day - day % PERFORMANCE_CHUNK_MS;
+                let mut root = PairingRoot::default();
+                let mut seen = FxHashMap::default();
+                for mut fields in rows {
+                    fields[0] = day;
+                    let record = Bson::from(fields.to_vec());
+                    let point = map_performance_record(pairing, month, &record).unwrap();
+                    seen.insert((pairing, point.scenario, 42), point.day);
+                    root.accumulate(point, &cutoffs);
+                }
+                merge_roots(&mut roots, BTreeMap::from([(pairing, root)]));
+                merge_governors(&mut governors, seen);
+            }
+            finalize_all_governors(&mut roots, &cutoffs, governors);
+            let document = root_document(
+                pairing,
+                roots.remove(&pairing).unwrap(),
+                DateTime::from_millis(today),
+            )
+            .unwrap();
+            let summaries = document.get_array("r").unwrap();
+            assert_eq!(summaries.len(), 4 * rows.len());
+            for (range, values) in summaries.chunks_exact(rows.len()).enumerate() {
+                // Only the 365-day and 183-day ranges include both days.
+                let days = if range < 2 { 2 } else { 1 };
+                for (row, summary) in rows.iter().zip(values) {
+                    let mut expected = vec![range as i64, row[1], row[2] * days, 1];
+                    expected.extend(row[3..].iter().map(|value| value * days));
+                    assert_eq!(summary, &Bson::from(expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_performance_tuples_cannot_be_silently_counted_in_summaries() {
+        let [(pairing, rows), _] = daily_scenario_rows();
+        let mut fields = rows[0].to_vec();
+        fields.pop();
+        let mut missing_rate_duration = Bson::from(rows[0].to_vec());
+        missing_rate_duration.as_array_mut().unwrap()[8] = Bson::Null;
+        for record in [Bson::Null, Bson::from(fields), missing_rate_duration] {
+            assert!(matches!(
+                map_performance_record(pairing, 0, &record),
+                Err(JobsError::InvalidCombatLabData(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn pairing_root_preserves_score_confidence_and_category_order() {
+        let category = |value: f64| {
+            doc! {
+                "value": value, "p10": 0.1, "p90": 0.9, "score": 0.5,
+            }
+        };
+        let mut score = doc! {
+            "primary_commander_id": 579_i64,
+            "secondary_commander_id": 575_i64,
+            "drastc": {
+                "samples": 25_i64,
+                "overall": 0.8,
+                "confidence": { "score": 0.6, "unique_governors": 4_i64, "effective_governors": 3.5 },
+                "breakdown": {
+                    "trade": category(5.0), "consistency": category(6.0),
+                    "assist": category(3.0), "sustainability": category(4.0),
+                    "damage": category(1.0), "rage": category(2.0),
+                },
+            },
+        };
+        let pairing =
+            pairing_key(&score, "primary_commander_id", "secondary_commander_id").unwrap();
+        let root = PairingRoot { drastc: pack_drastc(&score), ..PairingRoot::default() };
+        let document = root_document(pairing, root, DateTime::from_millis(TEST_MAIL_MS)).unwrap();
+        let values = document.get_array("d").unwrap();
+        assert_eq!(values[0].as_i64(), Some(25));
+        assert_eq!(values[1].as_f64(), Some(0.8));
+        assert_eq!(values[2].as_f64(), Some(0.6));
+        assert_eq!(values[3].as_i64(), Some(4));
+        assert_eq!(values[4].as_f64(), Some(3.5));
+        let expected = (1..=6).map(|i| vec![f64::from(i), 0.1, 0.9, 0.5]).collect::<Vec<_>>();
+        assert_eq!(values[5], Bson::from(expected));
+
+        score.get_document_mut("drastc").unwrap().remove("confidence");
+        assert_eq!(pack_drastc(&score), None);
+    }
 
     #[test]
     fn performance_records_preserve_tuple_order_and_require_an_array() {
