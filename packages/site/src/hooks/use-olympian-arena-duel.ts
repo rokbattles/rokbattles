@@ -1,67 +1,34 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { type ArenaResult, loadArenaReports } from "@/lib/olympian-arena-api";
 import type { DuelBattle2DetailItem, DuelBattle2DetailResponse } from "@/lib/types/duelbattle2";
 
 export type DuelReportEntry = DuelBattle2DetailItem;
 
-export function useOlympianArenaDuel(duelId: number | null | undefined) {
-  const [data, setData] = useState<DuelBattle2DetailResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+type DuelResult = ArenaResult<DuelBattle2DetailResponse> & { url: string };
+
+export function useOlympianArenaDuel(
+  duelId: number | null | undefined,
+  endpoint = "/proxy/v1/report/duelbattle2"
+) {
+  const url = duelId == null ? null : `${endpoint}/${encodeURIComponent(duelId)}`;
+  const [result, setResult] = useState<DuelResult | null>(null);
 
   useEffect(() => {
-    if (duelId == null) {
-      setData(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
+    if (!url) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
+    void loadArenaReports<DuelBattle2DetailResponse>(url, controller.signal).then((response) => {
+      if (!controller.signal.aborted) setResult({ url, ...response });
+    });
+    return () => controller.abort();
+  }, [url]);
 
-    setData(null);
-    setLoading(true);
-    setError(null);
-
-    const fetchDuel = async () => {
-      try {
-        const res = await fetch(`/proxy/v1/report/duelbattle2/${encodeURIComponent(duelId)}`, {
-          cache: "no-store",
-        });
-
-        if (!res.ok) {
-          throw new Error("Failed to fetch data");
-        }
-
-        const payload = (await res.json()) as DuelBattle2DetailResponse;
-        if (!cancelled) {
-          setData(payload);
-          setError(null);
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to fetch data";
-        if (!cancelled) {
-          setError(message);
-          setData(null);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-
-    fetchDuel();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [duelId]);
-
+  const current = result?.url === url ? result : null;
   return {
-    data,
-    loading,
-    error,
+    data: current?.data ?? null,
+    loading: url != null && !current,
+    error: current?.error ?? null,
   };
 }

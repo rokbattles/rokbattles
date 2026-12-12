@@ -8,20 +8,27 @@ import DuelReportEntryCard from "@/components/olympian-arena/duel-report-entry-c
 import { Button } from "@/components/ui/button";
 import { Divider } from "@/components/ui/divider";
 import { Heading } from "@/components/ui/heading";
+import { useAccountOlympianArenaEndpoint } from "@/hooks/use-account-olympian-arena-endpoint";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useOlympianArenaDuel } from "@/hooks/use-olympian-arena-duel";
 
 export type DuelReportViewProps = {
   duelId: string;
+  endpoint?: string;
 };
 
-export default function DuelReportView({ duelId }: DuelReportViewProps) {
+export function AccountDuelReportView({ duelId }: { duelId: string }) {
+  const endpoint = useAccountOlympianArenaEndpoint();
+  return endpoint ? <DuelReportView key={endpoint} duelId={duelId} endpoint={endpoint} /> : null;
+}
+
+export default function DuelReportView({ duelId, endpoint }: DuelReportViewProps) {
   const normalizedId = duelId?.trim() ?? "";
   const parsedId = Number(normalizedId);
   const duelIdValue = Number.isFinite(parsedId) ? parsedId : null;
   const hasValidId = duelIdValue != null;
 
-  const { data, loading, error } = useOlympianArenaDuel(duelIdValue);
+  const { data, loading, error } = useOlympianArenaDuel(duelIdValue, endpoint);
   const [copiedText, copy] = useCopyToClipboard();
   const [isCopied, setIsCopied] = useState(false);
   const resetTimerRef = useRef<number>(null);
@@ -57,7 +64,11 @@ export default function DuelReportView({ duelId }: DuelReportViewProps) {
     <section className="space-y-8">
       <div className="flex items-end justify-between gap-4">
         <Heading>Duel Report</Heading>
-        <Button className="-my-0.5" disabled={isCopied || !hasValidId} onClick={handleShare}>
+        <Button
+          className="-my-0.5"
+          disabled={isCopied || !hasValidId || (endpoint != null && entries.length === 0)}
+          onClick={handleShare}
+        >
           {isCopied ? "Copied" : "Share"}
         </Button>
       </div>

@@ -4,6 +4,7 @@ import ReportsTableHead from "@/components/reports/reports-table-head";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { Table, TableBody } from "@/components/ui/table";
+import { useAccountOlympianArenaEndpoint } from "@/hooks/use-account-olympian-arena-endpoint";
 import { useOlympianArenaDuels } from "@/hooks/use-olympian-arena-duels";
 import ReportsEmptyStateRow from "../reports/reports-empty-state-row";
 import ReportsErrorRow from "../reports/reports-error-row";
@@ -11,12 +12,22 @@ import ReportsSkeletonRows from "../reports/reports-skeleton-rows";
 import OlympianArenaRow from "./olympian-arena-row";
 
 type OlympianArenaTableProps = {
+  endpoint?: string;
   skeletonCount?: number;
 };
 
-export default function OlympianArenaTable({ skeletonCount = 10 }: OlympianArenaTableProps = {}) {
+export function AccountOlympianArenaTable() {
+  const endpoint = useAccountOlympianArenaEndpoint();
+  return endpoint ? <OlympianArenaTable endpoint={endpoint} /> : null;
+}
+
+export default function OlympianArenaTable({
+  endpoint,
+  skeletonCount = 10,
+}: OlympianArenaTableProps) {
   const {
     data,
+    pageQuery,
     loadedAt,
     loading,
     error,
@@ -24,7 +35,7 @@ export default function OlympianArenaTable({ skeletonCount = 10 }: OlympianArena
     previousBefore,
     loadNextPage,
     loadPreviousPage,
-  } = useOlympianArenaDuels();
+  } = useOlympianArenaDuels(endpoint);
 
   const handleNextPage = async () => {
     await loadNextPage();
@@ -42,7 +53,16 @@ export default function OlympianArenaTable({ skeletonCount = 10 }: OlympianArena
         <ReportsTableHead resultLabel="Win Count" />
         <TableBody>
           {data.map((duel) => (
-            <OlympianArenaRow key={duel.duelId} duel={duel} now={loadedAt} />
+            <OlympianArenaRow
+              key={duel.duelId}
+              duel={duel}
+              now={loadedAt}
+              href={
+                endpoint
+                  ? `/account/olympian-arena/${duel.duelId}${pageQuery}`
+                  : `/olympian-arena/${duel.duelId}`
+              }
+            />
           ))}
           {loading && data.length === 0 ? <ReportsSkeletonRows count={skeletonCount} /> : null}
           {!loading && !error && data.length === 0 ? <ReportsEmptyStateRow colSpan={7} /> : null}

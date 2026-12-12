@@ -423,6 +423,13 @@ impl ReportsStore {
             IndexModel::builder()
                 .keys(doc! { "sender.duel.team_id": 1, "metadata.mail_time": 1 })
                 .build(),
+            IndexModel::builder()
+                .keys(doc! {
+                    "metadata.mail_receiver": 1,
+                    "sender.duel.team_id": 1,
+                    "metadata.mail_time": 1,
+                })
+                .build(),
         ];
 
         for model in duel_models {

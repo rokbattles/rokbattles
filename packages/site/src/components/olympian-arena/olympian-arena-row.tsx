@@ -31,17 +31,15 @@ function formatTradePercent(value: number): string {
 
 export default function OlympianArenaRow({
   duel,
+  href,
   now,
 }: {
   duel: OlympianArenaDuelSummary;
+  href: string;
   now: Date | null;
 }) {
   return (
-    <TableRow
-      href={`/olympian-arena/${duel.duelId}`}
-      title="View battle report"
-      className="relative isolate"
-    >
+    <TableRow href={href} title="View battle report" className="relative isolate">
       <ReportMapCell mapcode={duel.kvkMapcode} banner={duel.kvkBanner} />
       <TableCell className="text-right">
         <ParticipantCell
