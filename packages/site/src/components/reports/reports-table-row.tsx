@@ -54,9 +54,10 @@ export default function ReportsTableRow({
       }}
     >
       <ReportMapCell mapcode={report.kvkMapcode} banner={report.kvkBanner}>
-        {/* One link spans the positioned row. Mounting one per cell slows filter changes. */}
+        {/* One link spans the row. Avoid prefetching detail pages on every filter change. */}
         <Link
           href={href}
+          prefetch={false}
           aria-label={`View battle report on ${report.kvkMapcode || "unknown map"}, ${formatUtcDateTime(report.timeStart)}`}
           className="absolute inset-0 z-10 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
         />
