@@ -11,7 +11,9 @@ allowBuilds:
 
 overrides:
   "@tailwindcss/typography>postcss-selector-parser": "6.1.6"
+  "archiver-node>minimatch@10": "11.0.12"
   "next>sharp": "-"
+  "readdir-glob>minimatch@10": "11.0.12"
 
 shellEmulator: true
 
