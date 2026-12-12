@@ -18,6 +18,7 @@ pub(crate) enum BattleListIndex {
     Building,
     OpponentPrimary,
     OpponentSecondary,
+    OpponentPair,
     VsPrimary,
     VsSecondary,
 }
@@ -50,6 +51,7 @@ impl BattleListIndex {
             Self::Building => "battle_time_building_pvp",
             Self::OpponentPrimary => "battle_opponent_primary_time_pvp",
             Self::OpponentSecondary => "battle_opponent_secondary_time_pvp",
+            Self::OpponentPair => "battle_opponent_pair_time_pvp",
             Self::VsPrimary => "battle_sender_vs_primary_time_pvp",
             Self::VsSecondary => "battle_sender_vs_secondary_time_pvp",
         }
@@ -79,12 +81,21 @@ impl BattleListIndex {
                 "metadata.mail_time": -1,
                 "sender.supreme_strife.battle_id": 1,
             },
+            // The either-side picker binds both slots on one opponent. Keep
+            // time next so this branch can merge with the sender pair scan.
+            Self::OpponentPair => doc! {
+                "opponents.commanders.primary.id": 1,
+                "opponents.commanders.secondary.id": 1,
+                "metadata.mail_time": -1,
+                "metadata.kvk": 1,
+                "sender.server_season": 1,
+            },
             Self::OpponentPrimary
             | Self::OpponentSecondary
             | Self::VsPrimary
             | Self::VsSecondary => {
-                // Opponent slots can match different players. MongoDB cannot
-                // bound both fields of that array with a single $elemMatch.
+                // Older links allow the two slots to match different opponents.
+                // Combining their predicates in one $elemMatch would change results.
                 let opponent = match self {
                     Self::OpponentPrimary | Self::VsPrimary => "opponents.commanders.primary.id",
                     _ => "opponents.commanders.secondary.id",
@@ -136,6 +147,7 @@ impl BattleListIndex {
         let mut filter = doc! { "opponents.player_id": { "$gt": 0 } };
         let candidates = match self {
             Self::Pvp
+            | Self::OpponentPair
             | Self::OpponentPrimary
             | Self::OpponentSecondary
             | Self::VsPrimary
@@ -189,6 +201,7 @@ impl BattleListIndex {
             Self::Building,
             Self::OpponentPrimary,
             Self::OpponentSecondary,
+            Self::OpponentPair,
             Self::VsPrimary,
             Self::VsSecondary,
         ]

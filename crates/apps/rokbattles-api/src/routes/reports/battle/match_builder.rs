@@ -1,7 +1,7 @@
 use mongodb::bson::{Bson, Document, doc};
 
 use super::query::{
-    ReceiverBattleKind, ReportsFilterSide, ReportsFilterSubtype, ReportsFilterType,
+    CommanderPair, ReceiverBattleKind, ReportsFilterSide, ReportsFilterSubtype, ReportsFilterType,
     ReportsGarrisonBuildingType, ReportsRequest,
 };
 use crate::db::{BattleListIndex, exclude_test_reports_filter, home_roles, season_range};
@@ -44,22 +44,6 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
                 { "opponents.player_id": player_id },
             ]
         });
-    }
-
-    if let Some(pair) = request.commanders {
-        // A pair belongs to one march. Splitting this into two independent
-        // predicates would allow the sender and an opponent to supply one each.
-        let mut sender = Document::new();
-        let mut opponent = Document::new();
-        if let Some(id) = pair.primary {
-            sender.insert("sender.commanders.primary.id", id);
-            opponent.insert("commanders.primary.id", id);
-        }
-        if let Some(id) = pair.secondary {
-            sender.insert("sender.commanders.secondary.id", id);
-            opponent.insert("commanders.secondary.id", id);
-        }
-        match_pipeline.push(doc! { "$or": [sender, build_player_opponent_condition(opponent)] });
     }
 
     // Preserve the independent side and opponent slot semantics of shared links.
@@ -168,25 +152,58 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         roles = garrison_conditions(request.garrison_side, request.garrison_building_type);
     }
 
+    if let Some(pair) = request.commanders {
+        let marches = commander_conditions(pair);
+        if roles.is_empty()
+            && index.is_none()
+            && request.player_id.is_none()
+            && request.receiver_id.is_none()
+        {
+            // Plan each side independently so both ordered pair indexes are candidates.
+            // A nested $or can fall back to scanning every use of the primary.
+            return match_any(&match_pipeline, marches);
+        }
+        match_pipeline.push(doc! { "$or": marches });
+    }
+
     if roles.len() <= 1 {
         match_pipeline.extend(roles);
     } else if index.is_some_and(|index| index.is_combat_role() || index == BattleListIndex::Home) {
-        // MongoDB can bound the time and commander keys of the partial index
-        // when each branch independently implies its PvP and role predicates.
-        let branches: Vec<_> = roles
-            .into_iter()
-            .map(|role| {
-                let mut conditions = match_pipeline.clone();
-                conditions.push(role);
-                doc! { "$and": conditions }
-            })
-            .collect();
-        return doc! { "$or": branches };
+        // Each branch must independently imply the partial index predicates.
+        return match_any(&match_pipeline, roles);
     } else {
         match_pipeline.push(doc! { "$or": roles });
     }
 
     doc! { "$and": match_pipeline }
+}
+
+fn match_any(common: &[Document], alternatives: Vec<Document>) -> Document {
+    let branches: Vec<_> = alternatives
+        .into_iter()
+        .map(|alternative| {
+            let mut conditions = common.to_vec();
+            conditions.push(alternative);
+            doc! { "$and": conditions }
+        })
+        .collect();
+    doc! { "$or": branches }
+}
+
+fn commander_conditions(pair: CommanderPair) -> Vec<Document> {
+    // A pair belongs to one march. Separate predicates would allow different
+    // opponents (or the two sides) to supply one commander each.
+    let mut sender = Document::new();
+    let mut opponent = Document::new();
+    if let Some(id) = pair.primary {
+        sender.insert("sender.commanders.primary.id", id);
+        opponent.insert("commanders.primary.id", id);
+    }
+    if let Some(id) = pair.secondary {
+        sender.insert("sender.commanders.secondary.id", id);
+        opponent.insert("commanders.secondary.id", id);
+    }
+    vec![sender, build_player_opponent_condition(opponent)]
 }
 
 fn rally_conditions(side: ReportsFilterSide) -> Vec<Document> {
@@ -373,14 +390,16 @@ mod tests {
             let request = parse_reports_request(&params).expect("valid single slot");
             assert_eq!(request.public_feed_index(), None);
             let filter = build_reports_match(&request);
-            assert!(match_conditions(&filter).contains(&Bson::Document(doc! {
-                "$or": [
-                    { format!("sender.commanders.{path}.id"): 545_i64 },
-                    { "opponents": { "$elemMatch": {
-                        "player_id": { "$gt": 0 }, format!("commanders.{path}.id"): 545_i64,
-                    } } }
-                ]
-            })));
+            let branches = filter.get_array("$or").expect("either side");
+            assert_eq!(branches.len(), 2);
+            let sender = match_conditions(branches[0].as_document().unwrap());
+            let opponent = match_conditions(branches[1].as_document().unwrap());
+            assert!(sender.contains(&Bson::Document(
+                doc! { format!("sender.commanders.{path}.id"): 545_i64 }
+            )));
+            assert!(opponent.contains(&Bson::Document(doc! { "opponents": { "$elemMatch": {
+                "player_id": { "$gt": 0 }, format!("commanders.{path}.id"): 545_i64,
+            } } })));
         }
 
         let request = parse_reports_request(&FxHashMap::from_iter([

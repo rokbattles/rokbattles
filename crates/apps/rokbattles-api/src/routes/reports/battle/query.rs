@@ -184,6 +184,9 @@ pub(crate) fn parse_reports_request(
     if primary.is_some_and(|id| id <= 0) || secondary.is_some_and(|id| id <= 0) {
         return Err(ApiError::bad_request("Invalid commander id"));
     }
+    if primary.is_some() && primary == secondary {
+        return Err(ApiError::bad_request("Choose two different commanders"));
+    }
     let sender_primary_commander_id = parse_optional_i64(
         params.get("spc").map(String::as_str),
         "Invalid sender primary commander id",
@@ -374,6 +377,15 @@ fn selection_has_side(selection: ReportsFilterSide, side: ReportsFilterSide) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_same_commander_in_both_slots() {
+        parse_reports_request(&FxHashMap::from_iter([
+            ("pc".to_owned(), "103".to_owned()),
+            ("sc".to_owned(), "103".to_owned()),
+        ]))
+        .expect_err("a commander cannot occupy both slots");
+    }
 
     #[test]
     fn rejects_invalid_or_ambiguous_commander_filters() {
