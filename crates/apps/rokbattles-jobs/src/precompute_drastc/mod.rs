@@ -14,7 +14,6 @@ use mongodb::{
 use rokbattles_api::db::ReportsStore;
 
 use self::{
-    confidence::read_pairing_confidences,
     mapper::read_drastc_aggregation,
     model::PairingKey,
     output::build_drastc_document,
@@ -64,28 +63,22 @@ async fn precompute_for_season(
     let refreshed_at = DateTime::now();
     let cutoff_mail_time = ranking_cutoff_mail_time(refreshed_at);
     let commander_ids = combat_lab_commander_ids(season)?;
+    let supported_pairings = supported_drastc_pairings(&commander_ids, season.rage_table());
     let aggregation = read_drastc_aggregation(
         reports_store.battle_collection(),
         &commander_ids,
+        &supported_pairings,
         cutoff_mail_time,
         season,
     )
     .await?;
-    let supported_pairings = supported_drastc_pairings(&commander_ids, season.rage_table());
     let scores = build_drastc_scores_from_aggregates(
         &aggregation.observed,
         &supported_pairings,
         aggregation.reference_ranges,
         season.rage_table(),
     );
-    let confidences = read_pairing_confidences(
-        reports_store.battle_collection(),
-        &supported_pairings,
-        &commander_ids,
-        cutoff_mail_time,
-        season,
-    )
-    .await?;
+    let confidences = aggregation.confidences;
     let documents = scores
         .iter()
         .filter_map(|(key, score)| {
