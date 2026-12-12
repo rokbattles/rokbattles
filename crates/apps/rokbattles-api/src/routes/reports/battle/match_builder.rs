@@ -154,14 +154,14 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
 
     if let Some(pair) = request.commanders {
         let marches = commander_conditions(pair);
-        if roles.is_empty()
-            && index.is_none()
-            && request.player_id.is_none()
+        if request.player_id.is_none()
             && request.receiver_id.is_none()
+            && !matches!(index, Some(BattleListIndex::Ark | BattleListIndex::Strife))
         {
-            // Plan each side independently so both ordered pair indexes are candidates.
-            // A nested $or can fall back to scanning every use of the primary.
-            return match_any(&match_pipeline, marches);
+            // Both ordered commander scans and the role indexes can bound the
+            // two sides independently. A nested $or forces a fetch per role
+            // candidate, even if the commander never appears in this season.
+            return match_any(&match_pipeline, marches, &roles);
         }
         match_pipeline.push(doc! { "$or": marches });
     }
@@ -170,7 +170,7 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         match_pipeline.extend(roles);
     } else if index.is_some_and(|index| index.is_combat_role() || index == BattleListIndex::Home) {
         // Each branch must independently imply the partial index predicates.
-        return match_any(&match_pipeline, roles);
+        return match_any(&match_pipeline, roles, &[]);
     } else {
         match_pipeline.push(doc! { "$or": roles });
     }
@@ -178,15 +178,23 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
     doc! { "$and": match_pipeline }
 }
 
-fn match_any(common: &[Document], alternatives: Vec<Document>) -> Document {
-    let branches: Vec<_> = alternatives
-        .into_iter()
-        .map(|alternative| {
-            let mut conditions = common.to_vec();
-            conditions.push(alternative);
-            doc! { "$and": conditions }
-        })
-        .collect();
+/// Distribute common predicates across the indexed alternatives. At most
+/// two marches times four garrison conditions are needed for a single query.
+fn match_any(common: &[Document], alternatives: Vec<Document>, roles: &[Document]) -> Document {
+    let mut branches = Vec::new();
+    for alternative in alternatives {
+        let mut conditions = common.to_vec();
+        conditions.push(alternative);
+        if roles.is_empty() {
+            branches.push(doc! { "$and": conditions });
+        } else {
+            for role in roles {
+                let mut branch = conditions.clone();
+                branch.push(role.clone());
+                branches.push(doc! { "$and": branch });
+            }
+        }
+    }
     doc! { "$or": branches }
 }
 
@@ -408,24 +416,45 @@ mod tests {
             ("gs".to_owned(), "both".to_owned()),
         ]))
         .expect("valid commander pair and garrison");
-        let pair = doc! {
-            "$or": [
-                { "sender.commanders.primary.id": 545_i64, "sender.commanders.secondary.id": 185_i64 },
-                { "opponents": { "$elemMatch": {
-                    "player_id": { "$gt": 0 },
-                    "commanders.primary.id": 545_i64,
-                    "commanders.secondary.id": 185_i64,
-                } } },
-            ]
+        let sender = doc! {
+            "sender.commanders.primary.id": 545_i64, "sender.commanders.secondary.id": 185_i64,
         };
+        let opponent = doc! { "opponents": { "$elemMatch": {
+            "player_id": { "$gt": 0 },
+            "commanders.primary.id": 545_i64,
+            "commanders.secondary.id": 185_i64,
+        } } };
         let filter = build_reports_match(&request);
-        let branches = filter.get_array("$or").expect("branches");
-        assert_eq!(branches.len(), 4);
+        let branches = filter.get_array("$or").expect("march and garrison alternatives");
+        let roles = garrison_conditions(ReportsFilterSide::Both, None);
+        assert_eq!(branches.len(), 2 * roles.len());
+        for march in [sender, opponent] {
+            for role in &roles {
+                assert!(branches.iter().any(|branch| {
+                    let conditions = match_conditions(branch.as_document().expect("role"));
+                    conditions.contains(&Bson::Document(march.clone()))
+                        && conditions.contains(&Bson::Document(role.clone()))
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn early_season_pair_bounds_both_sides_within_the_selected_season() {
+        let request = parse_reports_request(&FxHashMap::from_iter([
+            ("type".to_owned(), "kvk".to_owned()),
+            ("subtype".to_owned(), "1".to_owned()),
+            ("pc".to_owned(), "595".to_owned()),
+            ("sc".to_owned(), "194".to_owned()),
+        ]))
+        .expect("valid pair and season");
+        let filter = build_reports_match(&request);
+        let branches = filter.get_array("$or").expect("indexed march alternatives");
+        assert_eq!(branches.len(), 2);
         for branch in branches {
-            assert!(
-                match_conditions(branch.as_document().expect("role"))
-                    .contains(&Bson::Document(pair.clone()))
-            );
+            let conditions = match_conditions(branch.as_document().expect("march"));
+            assert!(conditions.contains(&Bson::Document(doc! { "metadata.kvk": true })));
+            assert!(conditions.contains(&Bson::Document(build_server_season_condition("1"))));
         }
     }
 
