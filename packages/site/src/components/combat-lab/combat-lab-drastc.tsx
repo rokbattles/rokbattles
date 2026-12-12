@@ -5,17 +5,10 @@ import { DrastcCredits } from "@/components/combat-lab/drastc-credits";
 import { DrastcRadarChart } from "@/components/combat-lab/drastc-radar-chart";
 import { Heading, Subheading } from "@/components/ui/heading";
 import { Text } from "@/components/ui/text";
+import { scoreFormatter } from "@/lib/combat-lab/format";
 import type { CombatLabPreviewDrastc as DrastcData } from "@/lib/combat-lab/preview-types";
 
-const numberFormatter2 = new Intl.NumberFormat("en-US");
-const scoreFormatter2 = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 2,
-  minimumFractionDigits: 2,
-});
-
 export function CombatLabDrastc({ score }: { score: DrastcData }) {
-  const numberFormatter = numberFormatter2;
-  const scoreFormatter = scoreFormatter2;
   const categories = [
     { key: "damage", axis: "D", label: "Damage" },
     { key: "rage", axis: "R", label: "Rage" },
@@ -57,9 +50,6 @@ export function CombatLabDrastc({ score }: { score: DrastcData }) {
 
           <div className="border-t p-5 sm:p-7 lg:border-t-0 lg:border-l border-white/10 bg-white/[.025]">
             <ConfidenceScore score={score.confidence.score} />
-            <Text className="mt-2 !text-sm/6">
-              {`Based on ${numberFormatter.format(score.samples)} battle reports and ${numberFormatter.format(score.confidence.unique_governors)} governors.`}
-            </Text>
 
             <Subheading level={3} className="mt-7">
               Breakdown
