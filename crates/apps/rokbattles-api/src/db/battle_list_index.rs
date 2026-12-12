@@ -19,8 +19,6 @@ pub(crate) enum BattleListIndex {
     OpponentPrimary,
     OpponentSecondary,
     OpponentPair,
-    VsPrimary,
-    VsSecondary,
 }
 
 /// A narrow index range containing the base season and its dotted variants.
@@ -52,8 +50,6 @@ impl BattleListIndex {
             Self::OpponentPrimary => "battle_opponent_primary_time_pvp",
             Self::OpponentSecondary => "battle_opponent_secondary_time_pvp",
             Self::OpponentPair => "battle_opponent_pair_time_pvp",
-            Self::VsPrimary => "battle_sender_vs_primary_time_pvp",
-            Self::VsSecondary => "battle_sender_vs_secondary_time_pvp",
         }
     }
 
@@ -81,32 +77,18 @@ impl BattleListIndex {
                 "metadata.mail_time": -1,
                 "sender.supreme_strife.battle_id": 1,
             },
-            // The either-side picker binds both slots on one opponent. Keep
-            // time next so this branch can merge with the sender pair scan.
-            Self::OpponentPair => doc! {
-                "opponents.commanders.primary.id": 1,
-                "opponents.commanders.secondary.id": 1,
-                "metadata.mail_time": -1,
-                "metadata.kvk": 1,
-                "sender.server_season": 1,
-            },
-            Self::OpponentPrimary
-            | Self::OpponentSecondary
-            | Self::VsPrimary
-            | Self::VsSecondary => {
-                // Older links allow the two slots to match different opponents.
-                // Combining their predicates in one $elemMatch would change results.
-                let opponent = match self {
-                    Self::OpponentPrimary | Self::VsPrimary => "opponents.commanders.primary.id",
-                    _ => "opponents.commanders.secondary.id",
-                };
-                let mut keys = if matches!(self, Self::VsPrimary | Self::VsSecondary) {
-                    doc! { "sender.commanders.primary.id": 1, opponent: 1, "metadata.mail_time": -1 }
-                } else {
-                    doc! { opponent: 1, "metadata.mail_time": -1, "sender.commanders.primary.id": 1 }
-                };
+            // Each branch binds one or both slots on a single march. Put time
+            // immediately after those slots to merge with the ordered sender scan.
+            Self::OpponentPrimary | Self::OpponentSecondary | Self::OpponentPair => {
+                let mut keys = Document::new();
+                if self != Self::OpponentSecondary {
+                    keys.insert("opponents.commanders.primary.id", 1);
+                }
+                if self != Self::OpponentPrimary {
+                    keys.insert("opponents.commanders.secondary.id", 1);
+                }
                 keys.extend(doc! {
-                    "sender.commanders.secondary.id": 1,
+                    "metadata.mail_time": -1,
                     "metadata.kvk": 1,
                     "sender.server_season": 1,
                 });
@@ -146,12 +128,9 @@ impl BattleListIndex {
     fn partial_filter(self) -> Document {
         let mut filter = doc! { "opponents.player_id": { "$gt": 0 } };
         let candidates = match self {
-            Self::Pvp
-            | Self::OpponentPair
-            | Self::OpponentPrimary
-            | Self::OpponentSecondary
-            | Self::VsPrimary
-            | Self::VsSecondary => return filter,
+            Self::Pvp | Self::OpponentPair | Self::OpponentPrimary | Self::OpponentSecondary => {
+                return filter;
+            }
             Self::EarlyKvk => {
                 filter.insert("metadata.kvk", true);
                 ["1", "2", "3"]
@@ -202,8 +181,6 @@ impl BattleListIndex {
             Self::OpponentPrimary,
             Self::OpponentSecondary,
             Self::OpponentPair,
-            Self::VsPrimary,
-            Self::VsSecondary,
         ]
         .into_iter()
         .map(|index| {
@@ -238,7 +215,6 @@ mod tests {
             assert!(keys_by_name.insert(name, model.keys).is_none(), "duplicate index name");
         }
 
-        let sender = "sender.commanders.primary.id";
         let primary = "opponents.commanders.primary.id";
         let secondary = "opponents.commanders.secondary.id";
         for (index, prefix) in [
@@ -253,8 +229,6 @@ mod tests {
             (OpponentPrimary, &[primary]),
             (OpponentSecondary, &[secondary]),
             (OpponentPair, &[primary, secondary]),
-            (VsPrimary, &[sender, primary]),
-            (VsSecondary, &[sender, secondary]),
         ] {
             let keys = &keys_by_name[index.name()];
             let before_time: Vec<_> =

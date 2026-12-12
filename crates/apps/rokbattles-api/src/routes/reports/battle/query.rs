@@ -68,10 +68,6 @@ pub(crate) struct ReportsRequest {
     pub receiver_id: Option<i64>,
     pub receiver_kind: Option<ReceiverBattleKind>,
     pub(super) commanders: Option<CommanderPair>,
-    pub sender_primary_commander_id: Option<i64>,
-    pub sender_secondary_commander_id: Option<i64>,
-    pub opponent_primary_commander_id: Option<i64>,
-    pub opponent_secondary_commander_id: Option<i64>,
     pub rally_side: ReportsFilterSide,
     pub garrison_side: ReportsFilterSide,
     pub garrison_building_type: Option<ReportsGarrisonBuildingType>,
@@ -121,22 +117,7 @@ impl ReportsRequest {
             }
             // Either-side lookups can merge the two ordered commander scans.
             _ if self.commanders.is_some() => None,
-            _ => match (
-                self.sender_primary_commander_id,
-                self.opponent_primary_commander_id,
-                self.opponent_secondary_commander_id,
-            ) {
-                (Some(_), Some(_), None) => Some(BattleListIndex::VsPrimary),
-                (Some(_), None, Some(_)) => Some(BattleListIndex::VsSecondary),
-                (None, Some(_), None) => Some(BattleListIndex::OpponentPrimary),
-                (None, None, Some(_)) => Some(BattleListIndex::OpponentSecondary),
-                (None, None, None) if self.sender_secondary_commander_id.is_none() => {
-                    Some(BattleListIndex::Pvp)
-                }
-                // Let the planner pick the more selective opponent slot, or an
-                // existing sender index for sender-only searches.
-                _ => None,
-            },
+            _ => Some(BattleListIndex::Pvp),
         }
     }
 
@@ -187,33 +168,8 @@ pub(crate) fn parse_reports_request(
     if primary.is_some() && primary == secondary {
         return Err(ApiError::bad_request("Choose two different commanders"));
     }
-    let sender_primary_commander_id = parse_optional_i64(
-        params.get("spc").map(String::as_str),
-        "Invalid sender primary commander id",
-    )?;
-    let sender_secondary_commander_id = parse_optional_i64(
-        params.get("ssc").map(String::as_str),
-        "Invalid sender secondary commander id",
-    )?;
-    let opponent_primary_commander_id = parse_optional_i64(
-        params.get("opc").map(String::as_str),
-        "Invalid opponent primary commander id",
-    )?;
-    let opponent_secondary_commander_id = parse_optional_i64(
-        params.get("osc").map(String::as_str),
-        "Invalid opponent secondary commander id",
-    )?;
-
     let commanders =
         (primary.is_some() || secondary.is_some()).then_some(CommanderPair { primary, secondary });
-    if commanders.is_some()
-        && (sender_primary_commander_id.is_some()
-            || sender_secondary_commander_id.is_some()
-            || opponent_primary_commander_id.is_some()
-            || opponent_secondary_commander_id.is_some())
-    {
-        return Err(ApiError::bad_request("Choose either side or specific sides for commanders"));
-    }
 
     let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?;
     let garrison_side =
@@ -265,10 +221,6 @@ pub(crate) fn parse_reports_request(
         receiver_id,
         receiver_kind,
         commanders,
-        sender_primary_commander_id,
-        sender_secondary_commander_id,
-        opponent_primary_commander_id,
-        opponent_secondary_commander_id,
         rally_side,
         garrison_side,
         garrison_building_type,
@@ -361,18 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_or_ambiguous_commander_filters() {
+    fn rejects_invalid_commander_ids() {
         for slot in ["pc", "sc"] {
             for id in ["", "0", "-1", "3.5", "bad", "9223372036854775808"] {
                 parse_reports_request(&FxHashMap::from_iter([(slot.to_owned(), id.to_owned())]))
                     .expect_err("commander ids must be positive integers");
-            }
-            for legacy in ["spc", "ssc", "opc", "osc"] {
-                parse_reports_request(&FxHashMap::from_iter([
-                    (slot.to_owned(), "3".to_owned()),
-                    (legacy.to_owned(), "545".to_owned()),
-                ]))
-                .expect_err("a link should describe one commander search");
             }
         }
     }

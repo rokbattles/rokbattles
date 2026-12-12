@@ -10,8 +10,7 @@ import {
   battleRoleChips,
   battleTypeLabel,
   commanderPairLabel,
-  sides,
-  visibleCommanderPairs,
+  commanderSlots,
 } from "./filter-options";
 import { FilterPopover } from "./filter-popover";
 
@@ -49,6 +48,7 @@ export default function ReportsFilterBar({
   const { playerId } = filters;
   const typeLabel = battleTypeLabel(filters);
   const roles = battleRoleChips(filters);
+  const selected = commanderSlots.filter(({ key }) => filters[key]);
   const active = Object.values(filters).some(Boolean);
 
   return (
@@ -87,34 +87,27 @@ export default function ReportsFilterBar({
               editor={BattleRoleEditor}
             />
           ))}
-        {visibleCommanderPairs(filters).map((pair) => {
-          const [primary, secondary] = pair;
-          const selected = pair.filter(({ key }) => filters[key]);
-          return (
-            <FilterPopover
-              key={primary.side}
-              title={primary.side === "either" ? "Commanders" : `${sides[primary.side]} commanders`}
-              icon={Users}
-              label={commanderPairLabel(pair, filters)}
-              selection={
-                selected.length ? (
-                  <span className="flex min-w-0 items-center gap-2.5 divide-x divide-white/20">
-                    {selected.map((slot) => (
-                      <span key={slot.key} className="min-w-0 not-last:pr-2.5">
-                        <CommanderSelection slot={slot} id={filters[slot.key]} />
-                      </span>
-                    ))}
+        <FilterPopover
+          wide
+          title="Commanders"
+          icon={Users}
+          label={commanderPairLabel(filters)}
+          selection={
+            selected.length ? (
+              <span className="flex min-w-0 items-center gap-2.5 divide-x divide-white/20">
+                {selected.map((slot) => (
+                  <span key={slot.key} className="min-w-0 not-last:pr-2.5">
+                    <CommanderSelection slot={slot} id={filters[slot.key]} />
                   </span>
-                ) : null
-              }
-              remove={{ [primary.key]: null, [secondary.key]: null }}
-              filters={filters}
-              apply={apply}
-              editor={CommanderEditor}
-              slot={filters[primary.key] && !filters[secondary.key] ? secondary : primary}
-            />
-          );
-        })}
+                ))}
+              </span>
+            ) : null
+          }
+          remove={{ primary: null, secondary: null }}
+          filters={filters}
+          apply={apply}
+          editor={CommanderEditor}
+        />
       </div>
       <div className="flex h-9 items-center gap-4 text-sm text-zinc-400">
         {active ? (

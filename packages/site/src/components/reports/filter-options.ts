@@ -26,46 +26,22 @@ export function getCommanderLabel(id: number) {
   return commanderChoices.find((option) => option.id === id)?.name ?? String(id);
 }
 
-export const commanderPairs = {
-  either: [
-    { key: "primary", side: "either", position: "Primary" },
-    { key: "secondary", side: "either", position: "Secondary" },
-  ],
-  sender: [
-    { key: "senderPrimary", side: "sender", position: "Primary" },
-    { key: "senderSecondary", side: "sender", position: "Secondary" },
-  ],
-  opponent: [
-    { key: "opponentPrimary", side: "opponent", position: "Primary" },
-    { key: "opponentSecondary", side: "opponent", position: "Secondary" },
-  ],
-} as const;
-
-type CommanderPair = (typeof commanderPairs)[keyof typeof commanderPairs];
-export type CommanderSlot = CommanderPair[number];
-
-export function visibleCommanderPairs(filters: ReportFilters) {
-  // Shared links with side-specific constraints keep those pairs until cleared.
-  const legacy = [commanderPairs.sender, commanderPairs.opponent].filter((pair) =>
-    pair.some(({ key }) => filters[key])
-  );
-  return legacy.length ? legacy : [commanderPairs.either];
-}
+export const commanderSlots = [
+  { key: "primary", position: "Primary" },
+  { key: "secondary", position: "Secondary" },
+] as const;
+export type CommanderSlot = (typeof commanderSlots)[number];
 
 export function commanderSlotLabel(slot: CommanderSlot, id: number | null) {
-  const side = slot.side === "either" ? "" : `${sides[slot.side]} · `;
-  return `${side}${slot.position} ${id ? getCommanderLabel(id) : "commander"}`;
+  return `${slot.position} ${id ? getCommanderLabel(id) : "commander"}`;
 }
 
-export function commanderPairLabel([primary, secondary]: CommanderPair, filters: ReportFilters) {
-  const first = filters[primary.key];
-  const second = filters[secondary.key];
-  if (!first && !second) return "Commanders";
-  if (!first) return commanderSlotLabel(secondary, second);
-  if (!second) return commanderSlotLabel(primary, first);
+export function commanderPairLabel({ primary, secondary }: ReportFilters) {
+  if (!primary && !secondary) return "Commanders";
+  if (!primary) return commanderSlotLabel(commanderSlots[1], secondary);
+  if (!secondary) return commanderSlotLabel(commanderSlots[0], primary);
   // Keep both visible names together for voice controls.
-  const side = primary.side === "either" ? "" : `${sides[primary.side]} · `;
-  return `${side}Primary and Secondary ${getCommanderLabel(first)} ${getCommanderLabel(second)}`;
+  return `Primary and Secondary ${getCommanderLabel(primary)} ${getCommanderLabel(secondary)}`;
 }
 
 export function battleTypeLabel({ type, subtype }: ReportFilters) {

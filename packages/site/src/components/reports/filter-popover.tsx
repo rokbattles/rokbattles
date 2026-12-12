@@ -15,10 +15,8 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import type { ReportFilters } from "@/lib/reports-query";
-import type { CommanderSlot } from "./filter-options";
 
 export type FilterEditorProps = {
-  initialSlot?: CommanderSlot;
   filters: ReportFilters;
   apply: (changes: Partial<ReportFilters>) => void;
   cancel: () => void;
@@ -29,7 +27,7 @@ type FilterPopoverProps = {
   filters: ReportFilters;
   apply: (changes: Partial<ReportFilters>, trigger: HTMLButtonElement | null) => void;
   title: string;
-  slot?: CommanderSlot;
+  wide?: boolean;
   label: string;
   icon: LucideIcon;
   selection?: ReactNode;
@@ -97,7 +95,7 @@ function useFilterLayout() {
 
 export function FilterPopover({
   title,
-  slot,
+  wide,
   label,
   icon: Icon,
   selection,
@@ -128,7 +126,7 @@ export function FilterPopover({
       className={cn(
         "inline-flex min-h-10 grow min-w-0 items-center gap-2 rounded-lg px-3 text-left outline-offset-2 focus-visible:outline-2 focus-visible:outline-blue-400 sm:min-h-9 sm:text-balance sm:leading-[18px] sm:@max-3xl/filters:gap-1 sm:@max-3xl/filters:px-2",
         selection && "pr-2",
-        !slot && "max-sm:py-1"
+        !wide && "max-sm:py-1"
       )}
     >
       {selection ?? (
@@ -144,13 +142,7 @@ export function FilterPopover({
     </button>
   );
   const editor = open && (
-    <Editor
-      initialSlot={slot}
-      filters={filters}
-      apply={commit}
-      cancel={() => setOpen(false)}
-      inputRef={inputRef}
-    />
+    <Editor filters={filters} apply={commit} cancel={() => setOpen(false)} inputRef={inputRef} />
   );
   const panel =
     "flex flex-col gap-3 overflow-y-auto overscroll-contain bg-zinc-800 text-sm text-white shadow-xl ring-1 ring-white/15 outline-hidden";
@@ -161,7 +153,7 @@ export function FilterPopover({
         "inline-flex min-w-0 max-w-full items-stretch rounded-lg border text-[13px] sm:text-sm font-medium transition-colors has-data-popup-open:border-blue-400/60",
         // Give a selected pair room for both portraits without stretching short labels.
         "min-h-12 sm:max-w-max sm:grow sm:@max-3xl/filters:text-[13px]",
-        slot
+        wide
           ? "col-span-full sm:basis-68 sm:@max-3xl/filters:basis-64"
           : "sm:basis-37 sm:@max-3xl/filters:basis-32",
         selection
@@ -185,7 +177,7 @@ export function FilterPopover({
               <Dialog.Title
                 className={cn(
                   "text-base font-semibold",
-                  slot && "group-data-compact/sheet:sr-only"
+                  wide && "group-data-compact/sheet:sr-only"
                 )}
               >
                 {title}
@@ -204,7 +196,7 @@ export function FilterPopover({
                 className={cn(
                   panel,
                   "max-h-(--available-height) max-w-(--available-width) gap-4 rounded-xl p-4",
-                  slot ? "w-[28rem]" : "w-[22rem]"
+                  wide ? "w-[28rem]" : "w-[22rem]"
                 )}
               >
                 <Popover.Title className="font-semibold">{title}</Popover.Title>

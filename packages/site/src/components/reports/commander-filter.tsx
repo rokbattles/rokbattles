@@ -7,15 +7,15 @@ import { useRef, useState } from "react";
 import { CommanderIcon } from "@/components/commander-icon";
 import {
   commanderChoices,
-  commanderPairs,
   commanderSlotLabel,
+  commanderSlots,
   getCommanderLabel,
   type CommanderSlot as Slot,
 } from "./filter-options";
 import { FilterActions, FilterClearButton, type FilterEditorProps } from "./filter-popover";
 
 export function CommanderSelection({ slot, id }: { slot: Slot; id: number | null }) {
-  const name = id ? getCommanderLabel(id) : `${slot.position} commander`;
+  const name = id ? getCommanderLabel(id) : commanderSlotLabel(slot, null);
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-left">
       <span
@@ -55,24 +55,15 @@ function matchesCommander({ id, name }: { id: number; name: string }, query: str
 const ROW_HEIGHT = 44;
 const VISIBLE_ROWS = 6;
 
-export function CommanderEditor({
-  filters,
-  apply,
-  cancel,
-  inputRef,
-  initialSlot = commanderPairs.either[0],
-}: FilterEditorProps) {
-  const slots = commanderPairs[initialSlot.side];
-  const [primary, secondary] = slots;
-  const [draft, setDraft] = useState(() => ({
-    [primary.key]: filters[primary.key],
-    [secondary.key]: filters[secondary.key],
-  }));
-  const [active, setActive] = useState<Slot>(() => initialSlot);
+export function CommanderEditor({ filters, apply, cancel, inputRef }: FilterEditorProps) {
+  const [primary, secondary] = commanderSlots;
+  const [draft, setDraft] = useState({ primary: filters.primary, secondary: filters.secondary });
+  const [active, setActive] = useState<Slot>(
+    draft.primary && !draft.secondary ? secondary : primary
+  );
   const [query, setQuery] = useState("");
   const search = searchKey(query);
-  const other = active === primary ? secondary : primary;
-  const excludedId = draft[other.key];
+  const excludedId = active === primary ? draft.secondary : draft.primary;
   const items = commanderChoices.filter(
     (item) => item.id !== excludedId && (!search || matchesCommander(item, search))
   );
@@ -109,13 +100,13 @@ export function CommanderEditor({
   function selectCommander(id: number) {
     if (id === excludedId) return;
     setDraft({ ...draft, [active.key]: id });
-    focusSlot(!draft[secondary.key] ? secondary : active);
+    focusSlot(draft.secondary ? active : secondary);
   }
 
   return (
     <>
       <div className="grid gap-1.5 sm:grid-cols-2">
-        {slots.map((slot) => {
+        {commanderSlots.map((slot) => {
           const id = draft[slot.key];
           return (
             <div
@@ -255,7 +246,7 @@ export function CommanderEditor({
       <FilterActions
         cancel={cancel}
         onApply={() => apply(draft)}
-        disabled={!!draft[primary.key] && draft[primary.key] === draft[secondary.key]}
+        disabled={!!draft.primary && draft.primary === draft.secondary}
       />
     </>
   );

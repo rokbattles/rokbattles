@@ -234,7 +234,7 @@ mod tests {
             ("strife", "metadata.mail_time_-1_sender.supreme_strife.battle_id_1"),
             ("ark", "battle_ark_time_session"),
         ] {
-            for slot in ["spc", "ssc", "opc", "osc"] {
+            for slot in ["pc", "sc"] {
                 let request = parse_reports_request(&FxHashMap::from_iter([
                     ("type".to_owned(), kind.to_owned()),
                     (slot.to_owned(), "545".to_owned()),
@@ -248,36 +248,14 @@ mod tests {
     }
 
     #[test]
-    fn commander_hints_require_an_equality_for_every_key_before_the_timestamp() {
-        for (slot, opponent, matchup) in [
-            ("opc", "battle_opponent_primary_time_pvp", "battle_sender_vs_primary_time_pvp"),
-            ("osc", "battle_opponent_secondary_time_pvp", "battle_sender_vs_secondary_time_pvp"),
-        ] {
-            let mut params = FxHashMap::from_iter([
-                (slot.to_owned(), "595".to_owned()),
-                ("ssc".to_owned(), "185".to_owned()),
-            ]);
-            for (sender, expected) in [(false, opponent), (true, matchup)] {
-                if sender {
-                    params.insert("spc".to_owned(), "545".to_owned());
-                }
-                let request = parse_reports_request(&params).expect("valid commander filter");
-                assert_eq!(
-                    build_battle_list_find_options(&request).hint,
-                    Some(Hint::Name(expected.to_owned()))
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn two_opponent_slots_allow_the_planner_to_choose_the_rarer_commander() {
-        let mut params = FxHashMap::from_iter([
-            ("opc".to_owned(), "595".to_owned()),
-            ("osc".to_owned(), "3".to_owned()),
-        ]);
-        for key in ["ssc", "spc"] {
-            params.insert(key.to_owned(), "545".to_owned());
+    fn commander_searches_allow_independent_indexes_for_each_march() {
+        for slots in [&["pc"][..], &["sc"], &["pc", "sc"]] {
+            let params = FxHashMap::from_iter(
+                slots
+                    .iter()
+                    .zip(["103", "539"])
+                    .map(|(slot, id)| (slot.to_string(), id.to_owned())),
+            );
             let request = parse_reports_request(&params).expect("valid commander filter");
             assert!(build_battle_list_find_options(&request).hint.is_none());
         }
@@ -292,7 +270,7 @@ mod tests {
                 for (cursor, direction) in [("after", -1), ("before", 1)] {
                     let mut params = FxHashMap::from_iter([
                         (role.to_owned(), side.to_owned()),
-                        ("spc".to_owned(), "503".to_owned()),
+                        ("pc".to_owned(), "503".to_owned()),
                         ("type".to_owned(), "kvk".to_owned()),
                         ("subtype".to_owned(), "100".to_owned()),
                         (cursor.to_owned(), "123456".to_owned()),

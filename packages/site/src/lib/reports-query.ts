@@ -40,10 +40,6 @@ const filterParsers = {
   subtype: parseAsStringLiteral(["1", "2", "3", "5", "6", "100"]),
   primary: id,
   secondary: id,
-  senderPrimary: id,
-  senderSecondary: id,
-  opponentPrimary: id,
-  opponentSecondary: id,
   rally: side,
   garrison: side,
   building: parseAsStringLiteral(["flag", "fortress", "other"]),
@@ -70,15 +66,6 @@ export function normalizeReportFilters(
     account || openField || rolesOverlap(rally, filters.garrison) ? null : filters.garrison;
   return {
     ...filters,
-    // Do not mix a new pairing with constraints from an older, side-specific link.
-    ...(filters.primary || filters.secondary
-      ? {
-          senderPrimary: null,
-          senderSecondary: null,
-          opponentPrimary: null,
-          opponentSecondary: null,
-        }
-      : {}),
     secondary: filters.secondary === filters.primary ? null : filters.secondary,
     playerId: account ? null : filters.playerId,
     subtype: subtypes && subtype && Object.hasOwn(subtypes, subtype) ? subtype : null,

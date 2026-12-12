@@ -46,37 +46,6 @@ pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
         });
     }
 
-    // Preserve the independent side and opponent slot semantics of shared links.
-    if let Some(commander_id) = request.sender_primary_commander_id {
-        match_pipeline.push(doc! { "sender.commanders.primary.id": commander_id });
-    }
-
-    if let Some(commander_id) = request.sender_secondary_commander_id {
-        match_pipeline.push(doc! { "sender.commanders.secondary.id": commander_id });
-    }
-
-    if let Some(commander_id) = request.opponent_primary_commander_id {
-        match_pipeline.push(doc! {
-            "opponents": {
-                "$elemMatch": {
-                    "player_id": { "$gt": 0 },
-                    "commanders.primary.id": commander_id,
-                }
-            }
-        });
-    }
-
-    if let Some(commander_id) = request.opponent_secondary_commander_id {
-        match_pipeline.push(doc! {
-            "opponents": {
-                "$elemMatch": {
-                    "player_id": { "$gt": 0 },
-                    "commanders.secondary.id": commander_id,
-                }
-            }
-        });
-    }
-
     if let Some(filter_type) = request.filter_type {
         match filter_type {
             ReportsFilterType::Kvk => {
@@ -664,22 +633,6 @@ mod tests {
     }
 
     #[test]
-    fn opponent_slots_independently_match_human_marches() {
-        let request = parse_reports_request(&FxHashMap::from_iter([
-            ("opc".to_owned(), "595".to_owned()),
-            ("osc".to_owned(), "194".to_owned()),
-        ]))
-        .expect("valid opponent slots");
-        let query = build_reports_match(&request);
-        let conditions = match_conditions(&query);
-        for (field, id) in [("commanders.primary.id", 595_i64), ("commanders.secondary.id", 194)] {
-            assert!(conditions.contains(&Bson::Document(doc! {
-                "opponents": { "$elemMatch": { "player_id": { "$gt": 0 }, field: id } },
-            })));
-        }
-    }
-
-    #[test]
     fn home_with_a_role_still_excludes_dungeon_battles_on_every_branch() {
         let request = parse_reports_request(&FxHashMap::from_iter([
             ("type".to_owned(), "home".to_owned()),
@@ -893,7 +846,7 @@ mod tests {
     fn each_garrison_branch_preserves_the_cursor_and_other_filters() {
         for (cursor, bound) in [("before", "$gt"), ("after", "$lt")] {
             let request = parse_reports_request(&FxHashMap::from_iter([
-                ("spc".to_owned(), "503".to_owned()),
+                ("pc".to_owned(), "503".to_owned()),
                 ("rs".to_owned(), "opponent".to_owned()),
                 ("gs".to_owned(), "sender".to_owned()),
                 (cursor.to_owned(), "123456".to_owned()),
@@ -901,20 +854,28 @@ mod tests {
             .expect("valid stacked filters");
             let query = build_reports_match(&request);
             let branches = query.get_array("$or").expect("indexable roles");
-            assert_eq!(branches.len(), 2);
-            for (branch, field) in
-                branches.iter().zip(["sender.alliance_building_id", "sender.structure_id"])
-            {
-                let conditions = match_conditions(branch.as_document().expect("role branch"));
-                for condition in [
-                    doc! { field: { "$gt": 0 } },
-                    doc! { "metadata.mail_time": { bound: 123456_i64 } },
-                    doc! { "sender.commanders.primary.id": 503_i64 },
-                    doc! { "opponents.player_id": { "$gt": 0 } },
-                    doc! { "opponents.rally": true, "opponents": { "$elemMatch": { "player_id": { "$gt": 0 }, "rally": true } } },
-                    exclude_test_reports_filter(),
-                ] {
-                    assert!(conditions.contains(&Bson::Document(condition)));
+            assert_eq!(branches.len(), 4);
+            let marches = [
+                doc! { "sender.commanders.primary.id": 503_i64 },
+                doc! { "opponents": { "$elemMatch": {
+                    "player_id": { "$gt": 0 }, "commanders.primary.id": 503_i64,
+                } } },
+            ];
+            for march in marches {
+                for field in ["sender.alliance_building_id", "sender.structure_id"] {
+                    let expected = [
+                        doc! { field: { "$gt": 0 } },
+                        doc! { "metadata.mail_time": { bound: 123456_i64 } },
+                        march.clone(),
+                        doc! { "opponents.player_id": { "$gt": 0 } },
+                        doc! { "opponents.rally": true, "opponents": { "$elemMatch": { "player_id": { "$gt": 0 }, "rally": true } } },
+                        exclude_test_reports_filter(),
+                    ].map(Bson::Document);
+                    assert!(branches.iter().any(|branch| {
+                        let conditions =
+                            match_conditions(branch.as_document().expect("role branch"));
+                        expected.iter().all(|condition| conditions.contains(condition))
+                    }));
                 }
             }
         }
