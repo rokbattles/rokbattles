@@ -596,6 +596,53 @@ mod tests {
     }
 
     #[test]
+    fn personal_commander_search_preserves_the_receiver_and_page_role_for_both_marches() {
+        for kind in ["open-field", "swarming", "rally", "garrison"] {
+            let mut params = FxHashMap::from_iter([
+                ("receiver".to_owned(), "123".to_owned()),
+                ("kind".to_owned(), kind.to_owned()),
+            ]);
+            let personal = build_reports_match(&parse_reports_request(&params).unwrap());
+            let mut expected = match_conditions(&personal).clone();
+            expected.push(Bson::Document(doc! { "$or": [
+                { "sender.commanders.primary.id": 103_i64, "sender.commanders.secondary.id": 539_i64 },
+                { "opponents": { "$elemMatch": {
+                    "player_id": { "$gt": 0 },
+                    "commanders.primary.id": 103_i64,
+                    "commanders.secondary.id": 539_i64,
+                } } },
+            ] }));
+
+            params.insert("pc".to_owned(), "103".to_owned());
+            params.insert("sc".to_owned(), "539".to_owned());
+            let request = parse_reports_request(&params).expect("personal commander pair");
+            assert!(request.public_feed_index().is_none());
+            assert_eq!(match_conditions(&build_reports_match(&request)), &expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn governor_and_either_side_role_are_independent_requirements() {
+        let request = parse_reports_request(&FxHashMap::from_iter([
+            ("pid".to_owned(), "123".to_owned()),
+            ("rs".to_owned(), "both".to_owned()),
+        ]))
+        .expect("governor and rally");
+        let filter = build_reports_match(&request);
+        let conditions = match_conditions(&filter);
+        assert!(conditions.contains(&Bson::Document(doc! { "$or": [
+            { "sender.player_id": 123_i64 },
+            { "opponents.player_id": 123_i64 },
+        ] })));
+        assert!(conditions.contains(&Bson::Document(doc! { "$or": [
+            { "sender.rally": true },
+            { "opponents.rally": true, "opponents": { "$elemMatch": {
+                "player_id": { "$gt": 0 }, "rally": true,
+            } } },
+        ] })));
+    }
+
+    #[test]
     fn public_player_filter_still_matches_either_participant() {
         let request =
             parse_reports_request(&FxHashMap::from_iter([("pid".to_string(), "123".to_string())]))

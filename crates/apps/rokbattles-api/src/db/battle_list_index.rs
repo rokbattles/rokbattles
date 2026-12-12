@@ -219,3 +219,80 @@ impl BattleListIndex {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustc_hash::FxHashMap;
+
+    use super::*;
+
+    #[test]
+    fn feed_indexes_sort_by_time_after_the_equality_keys() {
+        use BattleListIndex::*;
+
+        let mut keys_by_name = FxHashMap::default();
+        for model in BattleListIndex::models() {
+            let options = model.options.expect("feed index options");
+            let name = options.name.expect("stable name for query hints");
+            assert!(options.partial_filter_expression.is_some(), "{name} must be partial");
+            assert!(keys_by_name.insert(name, model.keys).is_none(), "duplicate index name");
+        }
+
+        let sender = "sender.commanders.primary.id";
+        let primary = "opponents.commanders.primary.id";
+        let secondary = "opponents.commanders.secondary.id";
+        for (index, prefix) in [
+            (Pvp, &[][..]),
+            (EarlyKvk, &[]),
+            (Ark, &["metadata.mail_role"]),
+            (Home, &[]),
+            (Strife, &[]),
+            (Rally, &[]),
+            (Garrison, &[]),
+            (Building, &[]),
+            (OpponentPrimary, &[primary]),
+            (OpponentSecondary, &[secondary]),
+            (OpponentPair, &[primary, secondary]),
+            (VsPrimary, &[sender, primary]),
+            (VsSecondary, &[sender, secondary]),
+        ] {
+            let keys = &keys_by_name[index.name()];
+            let before_time: Vec<_> =
+                keys.keys().take_while(|key| *key != "metadata.mail_time").collect();
+            assert_eq!(before_time, prefix, "{index:?}");
+            assert_eq!(keys.get_i32("metadata.mail_time").unwrap(), -1, "{index:?}");
+        }
+    }
+
+    #[test]
+    fn role_indexes_include_both_sides_and_only_garrison_includes_other_structures() {
+        let buildings = [
+            doc! { "sender.alliance_building_id": { "$gt": 0 } },
+            doc! { "opponents.alliance_building_id": { "$gt": 0 } },
+        ];
+        let roles = [
+            (
+                BattleListIndex::Rally,
+                vec![doc! { "sender.rally": true }, doc! { "opponents.rally": true }],
+            ),
+            (BattleListIndex::Building, buildings.to_vec()),
+            (
+                BattleListIndex::Garrison,
+                vec![
+                    buildings[0].clone(),
+                    buildings[1].clone(),
+                    doc! { "sender.structure_id": { "$gt": 0 } },
+                    doc! { "opponents.structure_id": { "$gt": 0 } },
+                ],
+            ),
+        ];
+
+        for (index, candidates) in roles {
+            assert_eq!(
+                index.partial_filter(),
+                doc! { "opponents.player_id": { "$gt": 0 }, "$or": candidates },
+                "{index:?}"
+            );
+        }
+    }
+}
