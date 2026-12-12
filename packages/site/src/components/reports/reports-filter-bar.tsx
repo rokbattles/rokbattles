@@ -93,11 +93,7 @@ export default function ReportsFilterBar({
           return (
             <FilterPopover
               key={primary.side}
-              title={
-                primary.side === "either"
-                  ? "Commanders · Either side"
-                  : `${sides[primary.side]} commanders`
-              }
+              title={primary.side === "either" ? "Commanders" : `${sides[primary.side]} commanders`}
               icon={Users}
               label={commanderPairLabel(pair, filters)}
               selection={
