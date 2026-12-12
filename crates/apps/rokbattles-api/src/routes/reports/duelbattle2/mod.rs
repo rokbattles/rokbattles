@@ -21,7 +21,7 @@ use self::{
     query::{DuelBattle2Request, parse_duelbattle2_request},
     types::{DuelBattle2DetailResponse, DuelBattle2Response, DuelBattle2RowWithCursor},
 };
-use super::{FETCH_LIMIT, PAGE_SIZE};
+use super::PAGE_SIZE;
 use crate::{
     error::ApiError,
     routes::{
@@ -54,8 +54,8 @@ pub async fn get(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FxHashMap<String, String>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let request = parse_duelbattle2_request(&params)?;
-    Ok(([("Cache-Control", "no-store")], Json(load_duels(&state, request, None).await?)))
+    let request = parse_duelbattle2_request(&params, None)?;
+    Ok(([("Cache-Control", "no-store")], Json(load_duels(&state, request).await?)))
 }
 
 pub(crate) async fn get_mine(
@@ -65,16 +65,15 @@ pub(crate) async fn get_mine(
     access: AccountAccess,
 ) -> Result<Json<DuelBattle2Response>, ApiError> {
     let receiver = authorized_receiver(&state, &access, &governor_id).await?;
-    let request = parse_duelbattle2_request(&params)?;
-    Ok(Json(load_duels(&state, request, Some(&receiver)).await?))
+    let request = parse_duelbattle2_request(&params, Some(receiver))?;
+    Ok(Json(load_duels(&state, request).await?))
 }
 
 async fn load_duels(
     state: &AppState,
     request: DuelBattle2Request,
-    receiver: Option<&str>,
 ) -> Result<DuelBattle2Response, ApiError> {
-    let pipeline = build_duelbattle2_list_pipeline(&request, receiver, FETCH_LIMIT);
+    let pipeline = build_duelbattle2_list_pipeline(&request);
     let aggregate_options = AggregateOptions::builder().allow_disk_use(true).build();
 
     let mut cursor = state

@@ -3,7 +3,9 @@ use rustc_hash::FxHashMap;
 use crate::{
     db::{BattleListIndex, EarlyKvkSeason, ReceiverCombatIndex},
     error::ApiError,
-    routes::reports::common::query::parse_optional_i64,
+    routes::reports::common::query::{
+        CommanderPair, parse_commander_pair, parse_optional_i64, parse_report_cursors,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +50,6 @@ pub(crate) enum ReceiverBattleKind {
     Swarming,
     Rally,
     Garrison,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct CommanderPair {
-    pub primary: Option<i64>,
-    pub secondary: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -132,14 +128,7 @@ impl ReportsRequest {
 pub(crate) fn parse_reports_request(
     params: &FxHashMap<String, String>,
 ) -> Result<ReportsRequest, ApiError> {
-    let before_cursor =
-        parse_optional_i64(params.get("before").map(String::as_str), "Invalid before cursor")?;
-    let after_cursor = if before_cursor.is_some() {
-        None
-    } else {
-        parse_optional_i64(params.get("after").map(String::as_str), "Invalid after cursor")?
-    };
-
+    let (before_cursor, after_cursor) = parse_report_cursors(params)?;
     let filter_type = parse_filter_type(params.get("type").map(String::as_str))?;
     let filter_subtype =
         parse_filter_subtype(filter_type, params.get("subtype").map(String::as_str))?;
@@ -152,18 +141,7 @@ pub(crate) fn parse_reports_request(
     if receiver_id.is_some_and(|id| id <= 0) {
         return Err(ApiError::bad_request("Invalid receiver governor id"));
     }
-    let primary =
-        parse_optional_i64(params.get("pc").map(String::as_str), "Invalid primary commander id")?;
-    let secondary =
-        parse_optional_i64(params.get("sc").map(String::as_str), "Invalid secondary commander id")?;
-    if primary.is_some_and(|id| id <= 0) || secondary.is_some_and(|id| id <= 0) {
-        return Err(ApiError::bad_request("Invalid commander id"));
-    }
-    if primary.is_some() && primary == secondary {
-        return Err(ApiError::bad_request("Choose two different commanders"));
-    }
-    let commanders =
-        (primary.is_some() || secondary.is_some()).then_some(CommanderPair { primary, secondary });
+    let commanders = parse_commander_pair(params)?;
 
     let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?;
     let garrison_side =

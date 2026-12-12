@@ -1,10 +1,13 @@
 use mongodb::bson::{Bson, Document, doc};
 
 use super::query::{
-    CommanderPair, ReceiverBattleKind, ReportsFilterSide, ReportsFilterSubtype, ReportsFilterType,
+    ReceiverBattleKind, ReportsFilterSide, ReportsFilterSubtype, ReportsFilterType,
     ReportsGarrisonBuildingType, ReportsRequest,
 };
-use crate::db::{BattleListIndex, exclude_test_reports_filter, home_roles, season_range};
+use crate::{
+    db::{BattleListIndex, exclude_test_reports_filter, home_roles, season_range},
+    routes::reports::common::query::CommanderPair,
+};
 
 /// Build the MongoDB `$match` object for battle report list queries.
 pub(crate) fn build_reports_match(request: &ReportsRequest) -> Document {
