@@ -6,15 +6,14 @@ export function getCommanderName(id: number | null | undefined) {
   return getCommanderNameById(id);
 }
 
+export const commanderOptions = Object.entries(commanderMap)
+  .map(([id, { name, prime, rarity }]) => ({
+    id: Number(id),
+    name: prime ? `${name} (Prime)` : name,
+    rarity,
+  }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+
 export function useCommanderOptions() {
-  const entries = Object.entries(commanderMap).map(([id, commander]) => {
-    const name = getCommanderNameById(Number(id)) ?? String(id);
-
-    return {
-      id: Number(id),
-      name: commander.prime ? `${name} (Prime)` : name,
-    };
-  });
-
-  return entries.sort((a, b) => a.name.localeCompare(b.name));
+  return commanderOptions;
 }

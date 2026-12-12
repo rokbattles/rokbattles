@@ -1,7 +1,5 @@
 "use client";
 
-import { usePathname, useSearchParams } from "next/navigation";
-
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -11,24 +9,21 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 import { Subheading } from "@/components/ui/heading";
-import { buildBattleReportHref } from "@/lib/account-reports-source";
 import type { ReportsListItem } from "@/lib/types/reports-list";
 import ReportsOverviewSummaryCard from "./reports-overview-summary-card";
 import ReportsOverviewTimelineChart from "./reports-overview-timeline-chart";
 
 type ReportsOverviewDrawerProps = {
   report: ReportsListItem | null;
+  reportHref: string;
   onClose: () => void;
 };
 
-export default function ReportsOverviewDrawer({ report, onClose }: ReportsOverviewDrawerProps) {
-  const searchParams = useSearchParams();
-  const pathname = usePathname();
-
-  const reportHref = report
-    ? buildBattleReportHref(report.mailId, pathname, searchParams.toString())
-    : "#";
-
+export default function ReportsOverviewDrawer({
+  report,
+  reportHref,
+  onClose,
+}: ReportsOverviewDrawerProps) {
   return (
     <Drawer onClose={onClose} open={report !== null} size="4xl">
       {report ? (
