@@ -21,8 +21,7 @@ pub(super) fn performance_pipeline(
     let mut pipeline =
         pairing_entries_pipeline(commander_ids, start_ms, end_ms, EntryShape::Performance, season);
     pipeline.extend([
-        scenario_and_date_stage(PERFORMANCE_CHUNK_MS),
-        doc! { "$unwind": "$c" },
+        performance_date_stage(),
         doc! {
             "$group": {
                 "_id": { "p": "$p", "s": "$s", "m": "$m", "d": "$d", "c": "$c" },
@@ -37,21 +36,53 @@ pub(super) fn performance_pipeline(
                 "h": { "$sum": "$h" },
             }
         },
+        doc! { "$set": { "row": performance_row("$_id.c") } },
+        // Sum the small set of scenarios for each day instead of doubling every fight.
+        doc! {
+            "$group": {
+                "_id": { "p": "$_id.p", "s": "$_id.s", "m": "$_id.m", "d": "$_id.d" },
+                "b": { "$sum": "$b" },
+                "kg": { "$sum": "$kg" },
+                "kl": { "$sum": "$kl" },
+                "si": { "$sum": "$si" },
+                "st": { "$sum": "$st" },
+                "du": { "$sum": "$du" },
+                "rd": { "$sum": "$rd" },
+                "da": { "$sum": "$da" },
+                "h": { "$sum": "$h" },
+                "scenarios": { "$push": "$row" },
+            }
+        },
         doc! {
             "$project": {
-                "_id": 0, "p": "$_id.p", "s": "$_id.s", "m": "$_id.m",
-                "v": ["$_id.d", "$_id.c", "$b", "$kg", "$kl", "$si", "$st", "$du", "$rd", "$da", "$h"],
+                "v": { "$concatArrays": ["$scenarios", [performance_row(0_i64)]] },
             }
         },
         doc! {
             "$group": {
-                "_id": { "p": "$p", "s": "$s", "m": "$m" },
-                "v": { "$push": "$v" },
+                "_id": { "p": "$_id.p", "s": "$_id.s", "m": "$_id.m" },
+                "v": { "$concatArrays": "$v" },
             }
         },
         doc! { "$project": { "_id": 0, "p": "$_id.p", "s": "$_id.s", "m": "$_id.m", "v": 1 } },
     ]);
     season.scope_pipeline(pipeline)
+}
+
+fn performance_row(scenario: impl Into<Bson>) -> Bson {
+    Bson::Array(vec![
+        "$_id.d".into(),
+        scenario.into(),
+        "$b".into(),
+        "$kg".into(),
+        "$kl".into(),
+        "$si".into(),
+        "$st".into(),
+        "$du".into(),
+        "$rd".into(),
+        "$da".into(),
+        "$h".into(),
+    ])
 }
 
 pub(super) fn loadout_pipeline(
@@ -185,25 +216,31 @@ fn pairing_entries_pipeline(
         ],
     });
 
-    vec![
+    let mut stages = vec![
         doc! { "$match": initial_match },
         doc! { "$set": { "_senderScenario": sender_scenario_expr() } },
         doc! { "$unwind": "$opponents" },
         eligible_battle_match(commander_ids, season),
         doc! { "$match": { "opponents.player_id": { "$gt": 0_i64 } } },
+    ];
+    if matches!(shape, EntryShape::Performance) {
+        // Both perspectives of the same fight use the same duration.
+        stages.push(doc! { "$set": { "_duration": battle_duration_expr() } });
+    }
+    stages.extend([
         doc! { "$project": { "x": { "$concatArrays": [sender, opponent] } } },
         doc! { "$unwind": "$x" },
         doc! { "$replaceRoot": { "newRoot": "$x" } },
         doc! { "$match": { "t": { "$gte": start_ms, "$lt": end_ms } } },
-    ]
+    ]);
+    stages
 }
 
-fn scenario_and_date_stage(chunk_ms: i64) -> Document {
+fn performance_date_stage() -> Document {
     doc! {
         "$set": {
-            "c": [0_i64, "$c"],
             "d": { "$subtract": ["$t", { "$mod": ["$t", DAY_MS] }] },
-            "m": { "$subtract": ["$t", { "$mod": ["$t", chunk_ms] }] },
+            "m": { "$subtract": ["$t", { "$mod": ["$t", PERFORMANCE_CHUNK_MS] }] },
         }
     }
 }
@@ -255,7 +292,7 @@ fn perspective_entry(
                 "kl": numeric_field(enemy_results, "kill_points"),
                 "si": inflicted.clone(),
                 "st": numeric_field(own_results, "severely_wounded"),
-                "du": battle_duration_expr(),
+                "du": "$_duration",
                 "da": { "$add": [numeric_field(enemy_results, "slightly_wounded"), inflicted] },
                 "h": numeric_field(own_results, "heal"),
             });
@@ -466,7 +503,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn performance_pipeline_groups_once_by_day_instead_of_expanding_time_ranges() {
+    fn performance_pipeline_rolls_up_daily_scenarios_without_duplicating_fights() {
         let pipeline = performance_pipeline(&[1, 2], 0, 100, CombatLabSeason::Soc);
         let rendered = format!("{pipeline:?}");
 
@@ -481,11 +518,49 @@ mod tests {
         assert!(!matcher.contains_key("opponents"));
 
         assert!(!rendered.contains("range"));
-        assert_eq!(rendered.matches("$unwind").count(), 3);
+        assert_eq!(rendered.matches("$unwind").count(), 2);
+        assert!(!pipeline.iter().any(|s| s.get_str("$unwind") == Ok("$c")));
         assert!(!rendered.contains("$dateTrunc"));
         assert!(!rendered.contains("$sort"));
         assert!(rendered.contains("\"m\""));
         assert!(rendered.contains("\"d\""));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
+    async fn daily_totals_include_each_fight_once_and_keep_duration_fallbacks() {
+        let time = 1_790_000_000_000_i64;
+        let pipeline = performance_pipeline(&[3, 6], time, time + 1, CombatLabSeason::Soc);
+        let rows = crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let sender = row.get_i64("p") == Ok(3);
+            let mut counts = Vec::new();
+            for value in row.get_array("v").expect("daily records") {
+                let fields = value.as_array().expect("performance tuple");
+                let battles = fields[2].as_i64().expect("battles");
+                let scenario = fields[1].as_i64().expect("scenario");
+                if scenario == 0 {
+                    let totals =
+                        fields[3..].iter().map(|v| v.as_i64().unwrap()).collect::<Vec<_>>();
+                    // One two-second fight and three fights with the one-second rate fallback.
+                    let expected = if sender {
+                        [600, 320, 36, 20, 2_000, 5_000, 36, 28]
+                    } else {
+                        [320, 600, 20, 36, 2_000, 5_000, 20, 48]
+                    };
+                    assert_eq!(totals, expected);
+                }
+                counts.push((scenario, battles));
+            }
+            counts.sort_unstable();
+            let expected = if sender {
+                [(0, 4), (1, 1), (2, 2), (3, 1)]
+            } else {
+                [(0, 4), (1, 2), (2, 1), (3, 1)]
+            };
+            assert_eq!(counts, expected);
+        }
     }
 
     #[test]
