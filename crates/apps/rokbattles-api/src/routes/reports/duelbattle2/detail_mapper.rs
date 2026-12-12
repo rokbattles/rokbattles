@@ -10,8 +10,12 @@ use super::types::{
 };
 use crate::routes::reports::common::map_context::BattleMapContext;
 
-pub(super) fn build_duelbattle2_detail_filter(duel_id: i64) -> Document {
-    doc! { "sender.duel.team_id": duel_id }
+pub(super) fn build_duelbattle2_detail_filter(duel_id: i64, receiver: Option<&str>) -> Document {
+    let mut filter = doc! { "sender.duel.team_id": duel_id };
+    if let Some(receiver) = receiver {
+        filter.insert("metadata.mail_receiver", receiver);
+    }
+    filter
 }
 
 pub(super) fn build_duelbattle2_detail_projection() -> Document {
@@ -231,8 +235,18 @@ mod tests {
 
     #[test]
     fn builds_detail_filter_from_duel_id() {
-        let filter = build_duelbattle2_detail_filter(42);
-        assert_eq!(filter.get_i64("sender.duel.team_id").ok(), Some(42));
+        assert_eq!(
+            build_duelbattle2_detail_filter(42, None),
+            doc! { "sender.duel.team_id": 42_i64 }
+        );
+    }
+
+    #[test]
+    fn personal_duel_only_includes_rounds_delivered_to_the_governor() {
+        assert_eq!(
+            build_duelbattle2_detail_filter(42, Some("player_123")),
+            doc! { "sender.duel.team_id": 42_i64, "metadata.mail_receiver": "player_123" }
+        );
     }
 
     #[test]

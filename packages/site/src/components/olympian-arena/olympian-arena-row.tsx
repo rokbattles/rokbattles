@@ -5,7 +5,7 @@ import ReportMapCell from "@/components/reports/report-map-cell";
 import ReportTimeCell from "@/components/reports/report-time-cell";
 import { Badge } from "@/components/ui/badge";
 import { TableCell, TableRow } from "@/components/ui/table";
-import type { OlympianArenaDuelSummary } from "@/hooks/use-olympian-arena-duels";
+import type { OlympianArenaDuelSummary } from "@/lib/types/duelbattle2";
 
 const numberFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
@@ -31,18 +31,21 @@ function formatTradePercent(value: number): string {
 
 export default function OlympianArenaRow({
   duel,
+  href,
   now,
 }: {
   duel: OlympianArenaDuelSummary;
+  href: string;
   now: Date | null;
 }) {
   return (
-    <TableRow
-      href={`/olympian-arena/${duel.duelId}`}
-      title="View battle report"
-      className="relative isolate"
-    >
-      <ReportMapCell mapcode={duel.kvkMapcode} banner={duel.kvkBanner} />
+    <TableRow className="relative isolate hover:bg-white/2.5 focus-within:bg-white/2.5 [&>td:first-child]:static">
+      <ReportMapCell
+        mapcode={duel.kvkMapcode}
+        banner={duel.kvkBanner}
+        href={href}
+        time={duel.mailTime}
+      />
       <TableCell className="text-right">
         <ParticipantCell
           primaryAwakened={duel.entry.sender.primaryCommanderAwakened}
@@ -62,7 +65,10 @@ export default function OlympianArenaRow({
           secondaryId={duel.entry.opponent.secondaryCommanderId}
         />
         {duel.battles > 1 ? (
-          <Badge className="ml-1 align-middle tabular-nums" title="Battles">
+          <Badge
+            className="ml-1 align-middle tabular-nums max-sm:px-1 max-sm:py-0 max-sm:text-[11px] max-sm:text-zinc-200"
+            title="Battles"
+          >
             +{(duel.battles - 1).toLocaleString()}
           </Badge>
         ) : null}

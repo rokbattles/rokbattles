@@ -1,16 +1,13 @@
 "use client";
 
-import { cn } from "cn";
-import { usePathname, useSearchParams } from "next/navigation";
-
 import { TableRow } from "@/components/ui/table";
-import { buildBattleReportHref } from "@/lib/account-reports-source";
 import type { ReportsListItem } from "@/lib/types/reports-list";
 import ReportMapCell from "./report-map-cell";
 import ReportsTableCells from "./reports-table-cells";
 
 type ReportsTableRowProps = {
   report: ReportsListItem;
+  href: string;
   now: Date | null;
   onOpenOverview: (report: ReportsListItem) => void;
 };
@@ -26,17 +23,15 @@ function isPreviewableViewport() {
   );
 }
 
-export default function ReportsTableRow({ report, now, onOpenOverview }: ReportsTableRowProps) {
-  const searchParams = useSearchParams();
-  const pathname = usePathname();
-
-  const href = buildBattleReportHref(report.mailId, pathname, searchParams.toString());
-
+export default function ReportsTableRow({
+  report,
+  href,
+  now,
+  onOpenOverview,
+}: ReportsTableRowProps) {
   return (
     <TableRow
-      href={href}
-      title="View battle report"
-      className={cn("relative isolate", report.battles > 1 && "cursor-pointer")}
+      className="relative isolate hover:bg-white/2.5 focus-within:bg-white/2.5 [&>td:first-child]:static"
       onClickCapture={(event) => {
         if (report.battles <= 1 || !isPreviewableViewport()) {
           return;
@@ -56,7 +51,12 @@ export default function ReportsTableRow({ report, now, onOpenOverview }: Reports
         onOpenOverview(report);
       }}
     >
-      <ReportMapCell mapcode={report.kvkMapcode} banner={report.kvkBanner} />
+      <ReportMapCell
+        mapcode={report.kvkMapcode}
+        banner={report.kvkBanner}
+        href={href}
+        time={report.timeStart}
+      />
       <ReportsTableCells report={report} now={now} />
     </TableRow>
   );

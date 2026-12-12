@@ -1,100 +1,123 @@
-import type {
-  ReportsFilterSide,
-  ReportsFilterSubtype,
-  ReportsFilterType,
-  ReportsGarrisonBuildingType,
-} from "@/providers/reports-filter-context";
+import {
+  createParser,
+  createSerializer,
+  type inferParserType,
+  parseAsInteger,
+  parseAsString,
+  parseAsStringLiteral,
+} from "nuqs";
+import { accountArenaEndpoint } from "./olympian-arena-api";
+import { reportUrlKeys } from "./report-url-keys";
+import type { ReportsListResponse } from "./types/reports-list";
 
 export type ReportsBattleKind = "open-field" | "swarming" | "rally" | "garrison";
+export type AccountReports = { governorId: number; kind: ReportsBattleKind };
 
-export type ReportsQueryParams = {
-  after?: string;
-  before?: string;
-  playerId?: number;
-  receiverId?: number;
-  type?: ReportsFilterType;
-  subtype?: ReportsFilterSubtype;
-  senderPrimaryCommanderId?: number;
-  senderSecondaryCommanderId?: number;
-  opponentPrimaryCommanderId?: number;
-  opponentSecondaryCommanderId?: number;
-  rallySide: ReportsFilterSide;
-  garrisonSide: ReportsFilterSide;
-  garrisonBuildingType?: ReportsGarrisonBuildingType;
-  kind?: ReportsBattleKind;
+export type ReportsSource = AccountReports | { kind: "arena"; governorId?: number };
+
+export const seasons = {
+  "1": "Season 1",
+  "2": "Season 2",
+  "3": "Season 3",
+  "100": "Season of Conquest",
+} as const;
+
+export const arkMatches = {
+  "1": "Golden Battleground",
+  "6": "Silver Battleground",
+  "3": "Osiris League",
+  "2": "Practice Match",
+  "5": "Custom Match",
+} as const;
+
+export function parseReportId(value: string) {
+  const id = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+const id = createParser({ parse: parseReportId, serialize: String });
+const side = parseAsStringLiteral(["sender", "opponent", "both"]);
+const filterParsers = {
+  playerId: id,
+  type: parseAsStringLiteral(["home", "ark", "kvk", "strife"]),
+  subtype: parseAsStringLiteral(["1", "2", "3", "5", "6", "100"]),
+  primary: id,
+  secondary: id,
+  rally: side,
+  garrison: side,
+  building: parseAsStringLiteral(["flag", "fortress", "other"]),
+  openField: parseAsStringLiteral(["1"]),
 };
 
-export function buildReportsQueryParams({
-  after,
-  before,
-  playerId,
-  receiverId,
-  type,
-  subtype,
-  senderPrimaryCommanderId,
-  senderSecondaryCommanderId,
-  opponentPrimaryCommanderId,
-  opponentSecondaryCommanderId,
-  rallySide,
-  garrisonSide,
-  garrisonBuildingType,
-  kind,
-}: ReportsQueryParams) {
-  const params = new URLSearchParams();
+export type ReportFilters = inferParserType<typeof filterParsers>;
+const pageParsers = { ...filterParsers, after: parseAsString, before: parseAsString };
+// cursorGovernor belongs to personal Arena navigation only. Never forward it to the API.
+export const reportParsers = { ...pageParsers, cursorGovernor: parseAsInteger };
 
-  if (before) {
-    params.set("before", before);
-  } else if (after) {
-    params.set("after", after);
-  }
+export function rolesOverlap(rally: ReportFilters["rally"], garrison: ReportFilters["garrison"]) {
+  return !!rally && !!garrison && (rally === garrison || rally === "both" || garrison === "both");
+}
 
-  if (typeof playerId === "number" && Number.isFinite(playerId)) {
-    params.set("pid", String(playerId));
-  }
-  if (typeof receiverId === "number" && Number.isFinite(receiverId)) {
-    params.set("receiver", String(receiverId));
-  }
+// Normalize deep links and editor changes with the same rules before sending them to the API.
+export function normalizeReportFilters(
+  filters: ReportFilters,
+  source?: ReportsSource
+): ReportFilters {
+  const type = source?.kind === "arena" ? null : filters.type;
+  const { subtype } = filters;
+  const subtypes = type === "kvk" ? seasons : type === "ark" ? arkMatches : null;
+  const allowRoles = source == null;
+  const openField = allowRoles ? filters.openField : null;
+  const rally = allowRoles && !openField ? filters.rally : null;
+  const garrison =
+    allowRoles && !openField && !rolesOverlap(rally, filters.garrison) ? filters.garrison : null;
+  return {
+    ...filters,
+    secondary: filters.secondary === filters.primary ? null : filters.secondary,
+    playerId: source?.governorId != null ? null : filters.playerId,
+    type,
+    subtype: subtypes && subtype && Object.hasOwn(subtypes, subtype) ? subtype : null,
+    openField,
+    rally,
+    garrison,
+    building: garrison ? filters.building : null,
+  };
+}
 
-  if (type) params.set("type", type);
-  if (subtype && (type === "kvk" || type === "ark")) params.set("subtype", subtype);
+export const serializeReportLocation = createSerializer(reportParsers, { urlKeys: reportUrlKeys });
 
-  if (typeof senderPrimaryCommanderId === "number" && Number.isFinite(senderPrimaryCommanderId)) {
-    params.set("spc", String(senderPrimaryCommanderId));
-  }
-  if (
-    typeof senderSecondaryCommanderId === "number" &&
-    Number.isFinite(senderSecondaryCommanderId)
-  ) {
-    params.set("ssc", String(senderSecondaryCommanderId));
-  }
-  if (
-    typeof opponentPrimaryCommanderId === "number" &&
-    Number.isFinite(opponentPrimaryCommanderId)
-  ) {
-    params.set("opc", String(opponentPrimaryCommanderId));
-  }
-  if (
-    typeof opponentSecondaryCommanderId === "number" &&
-    Number.isFinite(opponentSecondaryCommanderId)
-  ) {
-    params.set("osc", String(opponentSecondaryCommanderId));
-  }
+const serializeReports = createSerializer(
+  { ...pageParsers, receiver: parseAsInteger, kind: parseAsString },
+  { urlKeys: reportUrlKeys }
+);
 
-  if (kind) {
-    params.set("kind", kind);
-  } else {
-    if (rallySide !== "none") {
-      params.set("rs", rallySide);
-    }
+export function reportPageUrl(
+  filters: ReportFilters,
+  before: string | null,
+  after: string | null,
+  source?: ReportsSource
+) {
+  const arena = source?.kind === "arena";
+  const query = serializeReports({
+    ...filters,
+    before: before || null,
+    after: before ? null : after || null,
+    receiver: arena ? null : source?.governorId,
+    kind: arena ? null : source?.kind,
+  });
+  if (!arena) return `/proxy/v1/reports/battle${query}`;
+  const endpoint =
+    source.governorId == null
+      ? "/proxy/v1/reports/duelbattle2"
+      : accountArenaEndpoint(source.governorId);
+  return endpoint + query;
+}
 
-    if (garrisonSide !== "none") {
-      params.set("gs", garrisonSide);
-      if (garrisonBuildingType) {
-        params.set("gb", garrisonBuildingType);
-      }
-    }
-  }
-
-  const query = params.toString();
-  return query ? `?${query}` : "";
+export async function loadReportPage<Row>(
+  url: string,
+  signal: AbortSignal
+): Promise<ReportsListResponse<Row>> {
+  const response = await fetch(url, { cache: "no-store", signal });
+  if (!response.ok) throw new Error("Failed to fetch reports");
+  return response.json();
 }

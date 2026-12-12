@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { DuelEmptyState } from "@/components/olympian-arena/duel-empty-state";
 import { DuelErrorState } from "@/components/olympian-arena/duel-error-state";
 import { DuelLoadingState } from "@/components/olympian-arena/duel-loading-state";
@@ -10,18 +10,27 @@ import { Divider } from "@/components/ui/divider";
 import { Heading } from "@/components/ui/heading";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useOlympianArenaDuel } from "@/hooks/use-olympian-arena-duel";
+import { GovernorContext } from "@/providers/governor-context";
 
 export type DuelReportViewProps = {
   duelId: string;
+  governorId?: number;
 };
 
-export default function DuelReportView({ duelId }: DuelReportViewProps) {
+export function AccountDuelReportView({ duelId }: { duelId: string }) {
+  const governorId = use(GovernorContext)?.activeGovernor?.governorId;
+  return governorId == null ? null : (
+    <DuelReportView key={governorId} duelId={duelId} governorId={governorId} />
+  );
+}
+
+export default function DuelReportView({ duelId, governorId }: DuelReportViewProps) {
   const normalizedId = duelId?.trim() ?? "";
   const parsedId = Number(normalizedId);
   const duelIdValue = Number.isFinite(parsedId) ? parsedId : null;
   const hasValidId = duelIdValue != null;
 
-  const { data, loading, error } = useOlympianArenaDuel(duelIdValue);
+  const { data, loading, error } = useOlympianArenaDuel(duelIdValue, governorId);
   const [copiedText, copy] = useCopyToClipboard();
   const [isCopied, setIsCopied] = useState(false);
   const resetTimerRef = useRef<number>(null);
@@ -57,7 +66,11 @@ export default function DuelReportView({ duelId }: DuelReportViewProps) {
     <section className="space-y-8">
       <div className="flex items-end justify-between gap-4">
         <Heading>Duel Report</Heading>
-        <Button className="-my-0.5" disabled={isCopied || !hasValidId} onClick={handleShare}>
+        <Button
+          className="-my-0.5"
+          disabled={isCopied || !hasValidId || (governorId != null && entries.length === 0)}
+          onClick={handleShare}
+        >
           {isCopied ? "Copied" : "Share"}
         </Button>
       </div>

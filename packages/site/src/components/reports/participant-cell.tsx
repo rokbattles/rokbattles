@@ -1,7 +1,7 @@
 "use client";
 
 import { CommanderIcon } from "@/components/commander-icon";
-import { getCommanderName } from "@/hooks/use-commander-name";
+import { getCommanderName } from "@/lib/commander";
 
 type Props = {
   primaryId: number | null | undefined;

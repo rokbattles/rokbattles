@@ -1,5 +1,5 @@
-use mongodb::bson::{Bson, Document, doc};
-use rokbattles_bson::{nested_bool, nested_document, nested_i64};
+use mongodb::bson::{Document, doc};
+use rokbattles_bson::{nested_array, nested_bool, nested_document, nested_i64};
 
 use super::{
     query::DuelBattle2Request,
@@ -7,135 +7,154 @@ use super::{
         DuelBattle2Entry, DuelBattle2ListItem, DuelBattle2Participant, DuelBattle2RowWithCursor,
     },
 };
-use crate::routes::reports::common::map_context::BattleMapContext;
+use crate::routes::reports::{
+    FETCH_LIMIT,
+    common::{map_context::BattleMapContext, query::CommanderPair},
+};
 
-pub(super) fn build_duelbattle2_list_pipeline(
-    request: &DuelBattle2Request,
-    fetch_limit: i64,
-) -> Vec<Document> {
-    let mut pipeline = vec![
-        doc! {
-            "$match": {
-                "sender.duel.team_id": { "$exists": true, "$ne": Bson::Null },
-                "metadata.mail_time": { "$exists": true, "$ne": Bson::Null },
-            }
-        },
-        doc! {
-            "$group": {
-                "_id": "$sender.duel.team_id",
-                "battles": { "$sum": 1 },
-                "first_mail_time": { "$min": "$metadata.mail_time" },
-                "latest_mail_time": { "$max": "$metadata.mail_time" },
-                "win_streak": {
-                    "$sum": {
-                        "$cond": [{ "$eq": ["$battle_results.sender.win", true] }, 1, 0]
-                    }
-                },
-                "opponent_kill_count": {
-                    "$sum": {
-                        "$add": [
-                            { "$ifNull": ["$battle_results.opponent.severely_wounded", 0] },
-                            { "$ifNull": ["$battle_results.opponent.dead", 0] },
-                        ]
-                    }
-                },
-                "sender_kill_points": { "$sum": { "$ifNull": ["$battle_results.sender.kill_points", 0] } },
-                "opponent_kill_points": { "$sum": { "$ifNull": ["$battle_results.opponent.kill_points", 0] } },
-            }
-        },
-    ];
+fn matches_march(side: &str, pair: CommanderPair) -> Document {
+    let mut slots = Vec::new();
+    if let Some(id) = pair.primary {
+        slots.push(doc! { "$eq": [format!("${side}.primary_commander.id"), id] });
+    }
+    if let Some(id) = pair.secondary {
+        slots.push(doc! { "$eq": [format!("${side}.secondary_commander.id"), id] });
+    }
+    doc! { "$and": slots }
+}
 
-    if let Some(before_cursor) = request.before_cursor {
-        pipeline.push(doc! {
-            "$match": {
-                "$expr": { "$gt": ["$latest_mail_time", before_cursor] }
-            }
-        });
-    } else if let Some(after_cursor) = request.after_cursor {
-        pipeline.push(doc! {
-            "$match": {
-                "$expr": { "$lt": ["$latest_mail_time", after_cursor] }
-            }
-        });
+fn matches_round(request: &DuelBattle2Request) -> Option<Document> {
+    let mut conditions = Vec::new();
+    if let Some(id) = request.player_id {
+        conditions.push(doc! { "$or": [
+            { "$eq": ["$sender.player_id", id] },
+            { "$eq": ["$opponent.player_id", id] },
+        ] });
+    }
+    if let Some(pair) = request.commanders {
+        conditions
+            .push(doc! { "$or": [matches_march("sender", pair), matches_march("opponent", pair)] });
+    }
+    (!conditions.is_empty()).then(|| doc! { "$and": conditions })
+}
+
+fn participant(side: &str) -> Document {
+    doc! {
+        "primary_commander_id": format!("${side}.primary_commander.id"),
+        "primary_commander_awakened": format!("${side}.primary_commander.awakened"),
+        "secondary_commander_id": format!("${side}.secondary_commander.id"),
+        "secondary_commander_awakened": format!("${side}.secondary_commander.awakened"),
+    }
+}
+
+pub(super) fn build_duelbattle2_list_pipeline(request: &DuelBattle2Request) -> Vec<Document> {
+    let mut rounds = doc! { "metadata.mail_time": { "$type": "number" } };
+    if let Some(receiver) = &request.receiver {
+        rounds.insert("metadata.mail_receiver", receiver);
+    }
+    let mut candidates = rounds.clone();
+    candidates.insert("sender.duel.team_id", doc! { "$type": "number" });
+
+    // The team/time indexes cover the unfiltered list. Page by the latest
+    // round of the whole duel, even when an earlier round matched the filters.
+    let mut duel = doc! {
+        "_id": "$sender.duel.team_id",
+        "latest_mail_time": { "$max": "$metadata.mail_time" },
+    };
+    let mut eligible = Document::new();
+    let mut fields = doc! {
+        "_id": 0,
+        "metadata.mail_time": 1,
+        "metadata.server_id": 1,
+        "sender": participant("sender"),
+        "opponent": participant("opponent"),
+        "win": "$battle_results.sender.win",
+        "sender_kill_points": "$battle_results.sender.kill_points",
+        "opponent_kill_points": "$battle_results.opponent.kill_points",
+        "severely_wounded": "$battle_results.opponent.severely_wounded",
+        "dead": "$battle_results.opponent.dead",
+    };
+    if let Some(condition) = matches_round(request) {
+        duel.insert("matched", doc! { "$max": &condition });
+        eligible.insert("matched", true);
+        fields.insert("matched", condition);
+    }
+    if let Some(before) = request.before_cursor {
+        eligible.insert("latest_mail_time", doc! { "$gt": before });
+    } else if let Some(after) = request.after_cursor {
+        eligible.insert("latest_mail_time", doc! { "$lt": after });
     }
 
-    pipeline.extend([
+    // Only load rounds for the visible duels and the one pagination probe.
+    // The same recipient scope must hold on both sides of the lookup.
+    vec![
+        doc! { "$match": candidates },
+        doc! { "$group": duel },
+        doc! { "$match": eligible },
         doc! { "$sort": { "latest_mail_time": request.sort_direction() } },
-        doc! { "$limit": fetch_limit },
+        doc! { "$limit": FETCH_LIMIT },
         doc! {
             "$lookup": {
                 "from": "mails_duelbattle2",
-                "let": { "duel_id": "$_id", "first_mail_time": "$first_mail_time" },
+                "localField": "_id",
+                "foreignField": "sender.duel.team_id",
                 "pipeline": [
-                    {
-                        "$match": {
-                            "$expr": {
-                                "$and": [
-                                    { "$eq": ["$sender.duel.team_id", "$$duel_id"] },
-                                    { "$eq": ["$metadata.mail_time", "$$first_mail_time"] },
-                                ]
-                            }
-                        }
-                    },
+                    { "$match": rounds },
                     { "$sort": { "metadata.mail_time": 1 } },
-                    {
-                        "$project": {
-                            "metadata.server_id": 1,
-                            "sender": {
-                                "primary_commander_id": "$sender.primary_commander.id",
-                                "primary_commander_awakened": "$sender.primary_commander.awakened",
-                                "secondary_commander_id": "$sender.secondary_commander.id",
-                                "secondary_commander_awakened": "$sender.secondary_commander.awakened",
-                            },
-                            "opponent": {
-                                "primary_commander_id": "$opponent.primary_commander.id",
-                                "primary_commander_awakened": "$opponent.primary_commander.awakened",
-                                "secondary_commander_id": "$opponent.secondary_commander.id",
-                                "secondary_commander_awakened": "$opponent.secondary_commander.awakened",
-                            },
-                        }
-                    },
-                    { "$limit": 1 },
+                    { "$project": fields },
                 ],
-                "as": "first_doc",
+                "as": "rounds",
             }
         },
-        doc! { "$unwind": "$first_doc" },
-    ]);
-
-    pipeline
+    ]
 }
 
 pub(super) fn map_duelbattle2_list_document(
     document: &Document,
 ) -> Option<DuelBattle2RowWithCursor> {
     let duel_id = nested_i64(document, &["_id"])?;
-    let first_mail_time = nested_i64(document, &["first_mail_time"])?;
     let latest_mail_time = nested_i64(document, &["latest_mail_time"])?;
-    let first_doc = nested_document(document, &["first_doc"])?;
+    let rounds = nested_array(document, &["rounds"])?;
+    let first = rounds.first()?.as_document()?;
+    let first_mail_time = nested_i64(first, &["metadata", "mail_time"])?;
 
-    let sender = map_participant(first_doc, "sender");
-    let opponent = map_participant(first_doc, "opponent");
-
-    let sender_kill_points = nested_i64(document, &["sender_kill_points"]).unwrap_or(0);
-    let opponent_kill_points = nested_i64(document, &["opponent_kill_points"]).unwrap_or(0);
-
+    // Show the earliest matching encounter but preserve the full duel summary.
+    let mut display = None;
+    let mut win_streak = 0;
+    let mut kill_count = 0;
+    let mut sender_kill_points = 0;
+    let mut opponent_kill_points = 0;
+    for round in rounds {
+        let round = round.as_document()?;
+        if display.is_none() && nested_bool(round, &["matched"]).unwrap_or(true) {
+            display = Some(round);
+        }
+        win_streak += i64::from(nested_bool(round, &["win"]).unwrap_or(false));
+        kill_count += nested_i64(round, &["severely_wounded"]).unwrap_or(0)
+            + nested_i64(round, &["dead"]).unwrap_or(0);
+        sender_kill_points += nested_i64(round, &["sender_kill_points"]).unwrap_or(0);
+        opponent_kill_points += nested_i64(round, &["opponent_kill_points"]).unwrap_or(0);
+    }
+    let display = display?;
     Some(DuelBattle2RowWithCursor {
         latest_mail_time,
         map_context: BattleMapContext::from_server_id(
-            nested_i64(first_doc, &["metadata", "server_id"]),
+            nested_i64(first, &["metadata", "server_id"]),
             first_mail_time,
         ),
         item: DuelBattle2ListItem {
             duel_id,
-            battles: nested_i64(document, &["battles"]).unwrap_or(1),
+            battles: rounds.len() as i64,
             kvk_mapcode: "Unknown".into(),
             kvk_banner: None,
-            win_streak: nested_i64(document, &["win_streak"]).unwrap_or(0),
+            win_streak,
             mail_time: first_mail_time,
-            kill_count: nested_i64(document, &["opponent_kill_count"]).unwrap_or(0),
+            kill_count,
             trade_percent: compute_trade_percent(sender_kill_points, opponent_kill_points),
-            entry: DuelBattle2Entry { sender, opponent },
+            entry: DuelBattle2Entry {
+                sender: map_participant(display, "sender"),
+                opponent: map_participant(display, "opponent"),
+            },
         },
     })
 }
@@ -181,20 +200,26 @@ mod tests {
     }
 
     fn arena_document(server_id: Option<i64>) -> mongodb::bson::Document {
-        let mut metadata = mongodb::bson::doc! {};
-        if let Some(server_id) = server_id {
-            metadata.insert("server_id", server_id);
-        }
         mongodb::bson::doc! {
             "_id": 42,
-            "first_mail_time": 1_789_929_193_000_000_i64,
             "latest_mail_time": 1_789_929_300_000_000_i64,
-            "battles": 5,
-            "win_streak": 3,
-            "opponent_kill_count": 12345,
-            "sender_kill_points": 500,
-            "opponent_kill_points": 250,
-            "first_doc": { "metadata": metadata },
+            "rounds": [
+                {
+                    "metadata": { "mail_time": 1_789_929_193_000_000_i64, "server_id": server_id },
+                    "win": true, "dead": 12_000, "sender_kill_points": 400,
+                    "opponent": { "primary_commander_id": 100 },
+                },
+                {
+                    "metadata": { "mail_time": 1_789_929_250_000_000_i64, "server_id": 999 },
+                    "win": false, "severely_wounded": 345, "opponent_kill_points": 250,
+                    "opponent": { "primary_commander_id": 103, "secondary_commander_id":539 },
+                },
+                {
+                    "metadata": { "mail_time": 1_789_929_300_000_000_i64 },
+                    "win": true, "sender_kill_points": 100,
+                    "opponent": { "primary_commander_id": 500 },
+                },
+            ],
         }
     }
 
@@ -239,46 +264,111 @@ mod tests {
             .expect("valid arena row");
         assert_eq!(row.latest_mail_time, 1_789_929_300_000_000);
         let value = serde_json::to_value(row.item).expect("serializable row");
-        assert_eq!(value["battles"], 5);
-        assert_eq!(value["winStreak"], 3);
+        assert_eq!(value["battles"], 3);
+        assert_eq!(value["winStreak"], 2);
         assert_eq!(value["killCount"], 12345);
         assert_eq!(value["tradePercent"], 200);
         assert_eq!(value["mailTime"], 1_789_929_193_000_000_i64);
         assert_eq!(value["kvkMapcode"], "Unknown");
         assert!(value["kvkBanner"].is_null());
-        for private in ["serverId", "metadata", "mapContext"] {
+        assert_eq!(value["entry"]["opponent"]["primaryCommanderId"], 100);
+        for private in ["serverId", "metadata", "mapContext", "rounds", "matched"] {
             assert!(value.get(private).is_none(), "leaked {private}");
         }
     }
 
     #[test]
-    fn arena_lookup_projects_server_from_the_first_report() {
-        let request = super::DuelBattle2Request { before_cursor: None, after_cursor: None };
-        let pipeline = super::build_duelbattle2_list_pipeline(&request, 101);
-        let lookup = pipeline
-            .iter()
-            .find_map(|stage| stage.get_document("$lookup").ok())
-            .expect("first report lookup");
-        let stages = lookup.get_array("pipeline").expect("lookup stages");
-        let projection = stages
-            .iter()
-            .filter_map(|stage| stage.as_document())
-            .find_map(|stage| stage.get_document("$project").ok())
-            .expect("lookup projection");
-        assert_eq!(projection.get_i32("metadata.server_id"), Ok(1));
+    fn shows_the_first_matching_round_but_counts_every_round_including_losses() {
+        let mut duel = arena_document(Some(16053));
+        for (round, matched) in
+            duel.get_array_mut("rounds").unwrap().iter_mut().zip([false, true, true])
+        {
+            round.as_document_mut().unwrap().insert("matched", matched);
+        }
+        let row = super::map_duelbattle2_list_document(&duel).unwrap();
+        assert_eq!(row.item.entry.opponent.primary_commander_id, 103);
+        assert_eq!(row.item.entry.opponent.secondary_commander_id, 539);
+        assert_eq!(row.item.battles, 3);
+        assert_eq!(row.item.win_streak, 2);
+        assert_eq!(row.item.kill_count, 12_345);
+        assert_eq!(row.item.trade_percent, 200);
+        assert_eq!(row.item.mail_time, 1_789_929_193_000_000);
+        assert_eq!(row.latest_mail_time, 1_789_929_300_000_000);
     }
 
     #[test]
-    fn arena_counts_all_reports_in_a_duel_including_losses() {
-        let request = super::DuelBattle2Request { before_cursor: None, after_cursor: None };
-        let pipeline = super::build_duelbattle2_list_pipeline(&request, 101);
-        let group = pipeline
-            .iter()
-            .find_map(|stage| stage.get_document("$group").ok())
-            .expect("duel grouping");
+    fn personal_duels_scope_both_candidates_and_displayed_rounds_to_the_receiver() {
+        for receiver in [Some("player_123"), None] {
+            let request = super::DuelBattle2Request {
+                receiver: receiver.map(str::to_owned),
+                ..Default::default()
+            };
+            let pipeline = super::build_duelbattle2_list_pipeline(&request);
+            let candidates = pipeline[0].get_document("$match").unwrap();
+            assert_eq!(candidates.get_str("metadata.mail_receiver").ok(), receiver);
+            let lookup = pipeline.last().unwrap().get_document("$lookup").unwrap();
+            let rounds = lookup.get_array("pipeline").unwrap()[0]
+                .as_document()
+                .unwrap()
+                .get_document("$match")
+                .unwrap();
+            assert_eq!(rounds.get_str("metadata.mail_receiver").ok(), receiver);
+        }
+    }
+
+    #[test]
+    fn matches_both_commanders_on_one_march_and_governor_in_the_same_round() {
+        use mongodb::bson::doc;
+
+        let request = super::DuelBattle2Request {
+            player_id: Some(123),
+            commanders: Some(super::CommanderPair { primary: Some(103), secondary: Some(539) }),
+            ..Default::default()
+        };
         assert_eq!(
-            group.get_document("battles").expect("battle count"),
-            &mongodb::bson::doc! { "$sum": 1 }
+            super::matches_round(&request),
+            Some(doc! { "$and": [
+                { "$or": [
+                    { "$eq": ["$sender.player_id", 123_i64] },
+                    { "$eq": ["$opponent.player_id", 123_i64] },
+                ] },
+                { "$or": [
+                    { "$and": [
+                        { "$eq": ["$sender.primary_commander.id", 103_i64] },
+                        { "$eq": ["$sender.secondary_commander.id", 539_i64] },
+                    ] },
+                    { "$and": [
+                        { "$eq": ["$opponent.primary_commander.id", 103_i64] },
+                        { "$eq": ["$opponent.secondary_commander.id", 539_i64] },
+                    ] },
+                ] },
+            ] })
         );
+    }
+
+    #[test]
+    fn filters_before_paging_by_the_latest_round_of_each_duel() {
+        use mongodb::bson::doc;
+        let request = super::DuelBattle2Request {
+            after_cursor: Some(100),
+            commanders: Some(super::CommanderPair { primary: None, secondary: Some(539) }),
+            ..Default::default()
+        };
+        let pipeline = super::build_duelbattle2_list_pipeline(&request);
+        let group = pipeline[1].get_document("$group").unwrap();
+        assert_eq!(
+            group.get_document("latest_mail_time").unwrap(),
+            &doc! {"$max":"$metadata.mail_time"}
+        );
+        assert_eq!(
+            group.get_document("matched").unwrap(),
+            &doc! {"$max": super::matches_round(&request).unwrap()}
+        );
+        assert_eq!(
+            pipeline[2],
+            doc! {"$match":{"matched":true,"latest_mail_time":{"$lt":100_i64}}}
+        );
+        assert_eq!(pipeline[4], doc! {"$limit":26_i64});
+        assert!(pipeline[5].contains_key("$lookup"));
     }
 }
