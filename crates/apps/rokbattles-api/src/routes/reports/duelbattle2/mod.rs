@@ -21,6 +21,7 @@ use self::{
     query::{DuelBattle2Request, parse_duelbattle2_request},
     types::{DuelBattle2DetailResponse, DuelBattle2Response, DuelBattle2RowWithCursor},
 };
+use super::{FETCH_LIMIT, PAGE_SIZE};
 use crate::{
     error::ApiError,
     routes::{
@@ -35,8 +36,6 @@ mod list_mapper;
 mod query;
 mod types;
 
-const PAGE_SIZE: usize = 100;
-const FETCH_LIMIT: i64 = PAGE_SIZE as i64 + 1;
 // 1 month
 const REPORT_DETAIL_CACHE_CONTROL: &str = "public, max-age=2592000";
 

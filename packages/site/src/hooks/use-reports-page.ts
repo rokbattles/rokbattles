@@ -1,271 +1,118 @@
 "use client";
 
-import { parseAsString, useQueryState } from "nuqs";
-import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildReportsQueryParams, type ReportsBattleKind } from "@/lib/reports-query";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useQueryStates } from "nuqs";
+import { useEffect, useRef, useState } from "react";
+import { battleReportLinks } from "@/lib/account-reports-source";
+import { reportUrlKeys } from "@/lib/report-url-keys";
+import {
+  type AccountReports,
+  buildReportsQueryParams,
+  loadReportPage,
+  normalizeReportFilters,
+  type ReportFilters,
+  reportParsers,
+  serializeReportLocation,
+} from "@/lib/reports-query";
 import type { ReportsListResponse } from "@/lib/types/reports-list";
-import { GovernorContext } from "@/providers/governor-context";
-import { ReportsFilterContext } from "@/providers/reports-filter-context";
 
-export type ReportsScope = "all" | "mine";
-
-type CursorRequest = {
-  after?: string;
-  before?: string;
+type Page = {
+  query: string;
+  receiver?: number;
+  search?: string;
+  response?: ReportsListResponse;
+  loadedAt?: Date;
+  error?: string;
 };
 
-export type UseReportsPageResult = {
-  data: ReportsListResponse["items"];
-  loadedAt: Date | null;
-  loading: boolean;
-  error: string | null;
-  nextAfter: string | null;
-  previousBefore: string | null;
-  loadNextPage: () => Promise<void>;
-  loadPreviousPage: () => Promise<void>;
-};
-
-export function useReportsPage(
-  scope: ReportsScope = "all",
-  kind?: ReportsBattleKind
-): UseReportsPageResult {
-  const context = use(ReportsFilterContext);
-  const governorContext = use(GovernorContext);
-
-  if (!context) {
-    throw new Error("useReportsPage must be used within a ReportsFilterProvider");
-  }
-
-  if (scope === "mine" && !governorContext) {
-    throw new Error("useReportsPage must be used within a GovernorProvider when scope is mine");
-  }
-
-  const {
-    playerId: filterPlayerId,
-    type,
-    subtype,
-    senderPrimaryCommanderId,
-    senderSecondaryCommanderId,
-    opponentPrimaryCommanderId,
-    opponentSecondaryCommanderId,
-    rallySide: filterRallySide,
-    garrisonSide: filterGarrisonSide,
-    garrisonBuildingType: filterGarrisonBuildingType,
-  } = context;
-
-  // Ignore hidden role filters so stale query parameters cannot reset pagination.
-  const rallySide = kind ? "none" : filterRallySide;
-  const garrisonSide = kind ? "none" : filterGarrisonSide;
-  const garrisonBuildingType = kind ? undefined : filterGarrisonBuildingType;
-
-  const playerId = scope === "mine" ? governorContext?.activeGovernor?.governorId : filterPlayerId;
-
-  const [data, setData] = useState<ReportsListResponse["items"]>([]);
-  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [nextAfter, setNextAfter] = useState<string | null>(null);
-  const [previousBefore, setPreviousBefore] = useState<string | null>(null);
-
-  const [afterParam, setAfterParam] = useQueryState("after", parseAsString);
-  const [beforeParam, setBeforeParam] = useQueryState("before", parseAsString);
-
-  const previousFilterSignatureRef = useRef<string | null>(null);
-  const requestIdRef = useRef(0);
-
-  const filterSignature = useMemo(
-    () =>
-      JSON.stringify({
-        scope,
-        playerId: playerId ?? null,
-        type: type ?? null,
-        subtype: subtype ?? null,
-        senderPrimaryCommanderId: senderPrimaryCommanderId ?? null,
-        senderSecondaryCommanderId: senderSecondaryCommanderId ?? null,
-        opponentPrimaryCommanderId: opponentPrimaryCommanderId ?? null,
-        opponentSecondaryCommanderId: opponentSecondaryCommanderId ?? null,
-        rallySide,
-        garrisonSide,
-        garrisonBuildingType: garrisonBuildingType ?? null,
-        kind: kind ?? null,
-      }),
-    [
-      scope,
-      playerId,
-      type,
-      subtype,
-      senderPrimaryCommanderId,
-      senderSecondaryCommanderId,
-      opponentPrimaryCommanderId,
-      opponentSecondaryCommanderId,
-      rallySide,
-      garrisonSide,
-      garrisonBuildingType,
-      kind,
-    ]
-  );
-
-  const fetchPage = useCallback(
-    async ({ after, before }: CursorRequest = {}) => {
-      const query = buildReportsQueryParams({
-        after,
-        before,
-        playerId: scope === "mine" ? undefined : playerId,
-        receiverId: scope === "mine" ? playerId : undefined,
-        type,
-        subtype,
-        senderPrimaryCommanderId,
-        senderSecondaryCommanderId,
-        opponentPrimaryCommanderId,
-        opponentSecondaryCommanderId,
-        rallySide,
-        garrisonSide,
-        garrisonBuildingType,
-        kind,
-      });
-
-      const response = await fetch(`/proxy/v1/reports/battle${query}`, {
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to fetch data");
-      }
-
-      return (await response.json()) as ReportsListResponse;
-    },
-    [
-      playerId,
-      type,
-      subtype,
-      senderPrimaryCommanderId,
-      senderSecondaryCommanderId,
-      opponentPrimaryCommanderId,
-      opponentSecondaryCommanderId,
-      rallySide,
-      garrisonSide,
-      garrisonBuildingType,
-      kind,
-      scope,
-    ]
+export function useReportsPage(account?: AccountReports) {
+  const [location, setParams] = useQueryStates(reportParsers, {
+    urlKeys: reportUrlKeys,
+    history: "push",
+  });
+  // History writes can lag behind the displayed results, especially in Safari.
+  // Keep unrelated query parameters while linking to the active filters immediately.
+  const search = serializeReportLocation(useSearchParams(), location);
+  const { before, after, ...params } = location;
+  const filters = normalizeReportFilters(params, account);
+  const receiver = account?.governorId;
+  const previousReceiver = useRef(receiver);
+  const query = buildReportsQueryParams(filters, before, after, account);
+  const [page, setPage] = useState<Page | null>(null);
+  const currentPage = page?.receiver === receiver ? page : null;
+  const loading = currentPage?.query !== query;
+  // Leave the old links alone while their replacement is in flight.
+  const reportHref = battleReportLinks(
+    usePathname(),
+    loading ? (currentPage?.search ?? search) : search
   );
 
   useEffect(() => {
-    let cancelled = false;
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-
-    if (scope === "mine" && playerId == null) {
-      setData([]);
-      setError(null);
-      setNextAfter(null);
-      setPreviousBefore(null);
-      setLoading(false);
-      return;
-    }
-
-    const previousFilterSignature = previousFilterSignatureRef.current;
-
-    if (previousFilterSignature === null) {
-      previousFilterSignatureRef.current = filterSignature;
-    } else if (previousFilterSignature !== filterSignature) {
-      previousFilterSignatureRef.current = filterSignature;
-
-      if (afterParam || beforeParam) {
-        void Promise.all([setAfterParam(null), setBeforeParam(null)]);
+    // A governor switch happens outside the filter bar. Never reuse another governor's cursor.
+    if (previousReceiver.current !== receiver) {
+      previousReceiver.current = receiver;
+      if (before || after) {
+        void setParams({ before: null, after: null }, { history: "replace" });
         return;
       }
     }
 
-    setLoading(true);
+    if (!loading) return;
 
-    fetchPage(beforeParam ? { before: beforeParam } : afterParam ? { after: afterParam } : {})
-      .then((payload) => {
-        if (cancelled || requestId !== requestIdRef.current) {
-          return;
-        }
-
-        setData(payload.items);
-        setLoadedAt(new Date());
-        setNextAfter(payload.nextAfter);
-        setPreviousBefore(payload.previousBefore);
-        setError(null);
+    const controller = new AbortController();
+    const { signal } = controller;
+    void loadReportPage(query, signal)
+      .then((response) => {
+        if (!signal.aborted) setPage({ query, receiver, search, response, loadedAt: new Date() });
       })
-      .catch((err) => {
-        if (cancelled || requestId !== requestIdRef.current) {
-          return;
+      .catch(() => {
+        if (!signal.aborted) {
+          setPage({ query, receiver, error: "Could not load reports. Please try again." });
         }
-
-        const message = err instanceof Error ? err.message : "Failed to fetch data";
-        setError(message);
-        setData([]);
-        setNextAfter(null);
-        setPreviousBefore(null);
-      })
-      .finally(() => {
-        if (cancelled || requestId !== requestIdRef.current) {
-          return;
-        }
-
-        setLoading(false);
       });
+    return () => controller.abort();
+  }, [after, before, loading, query, receiver, search, setParams]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    afterParam,
-    beforeParam,
-    fetchPage,
-    filterSignature,
-    playerId,
-    scope,
-    setAfterParam,
-    setBeforeParam,
-  ]);
+  function retry() {
+    setPage(null);
+  }
 
-  const loadNextPage = useCallback(async () => {
-    if (!nextAfter || loading) {
-      return;
-    }
+  function applyFilters(changes: Partial<ReportFilters> | null) {
+    if (changes && Object.entries(changes).every(([key, value]) => filters[key] === value)) return;
+    void setParams(
+      changes
+        ? {
+            ...normalizeReportFilters({ ...filters, ...changes }, account),
+            before: null,
+            after: null,
+          }
+        : null
+    );
+  }
 
-    setLoading(true);
-    setError(null);
+  const { items: data = [], nextAfter, previousBefore } = currentPage?.response ?? {};
 
-    try {
-      await Promise.all([setBeforeParam(null), setAfterParam(nextAfter)]);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to fetch data";
-      setError(message);
-      setLoading(false);
-    }
-  }, [loading, nextAfter, setAfterParam, setBeforeParam]);
-
-  const loadPreviousPage = useCallback(async () => {
-    if (!previousBefore || loading) {
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    try {
-      await Promise.all([setAfterParam(null), setBeforeParam(previousBefore)]);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to fetch data";
-      setError(message);
-      setLoading(false);
-    }
-  }, [loading, previousBefore, setAfterParam, setBeforeParam]);
+  function changePage(direction: "next" | "previous") {
+    const cursor = direction === "next" ? nextAfter : previousBefore;
+    if (loading || !cursor) return;
+    void setParams({
+      before: direction === "previous" ? cursor : null,
+      after: direction === "next" ? cursor : null,
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   return {
+    filters,
+    reportHref,
+    applyFilters,
     data,
-    loadedAt,
+    loadedAt: currentPage?.loadedAt ?? null,
     loading,
-    error,
+    error: loading ? null : currentPage.error,
+    retry,
     nextAfter,
     previousBefore,
-    loadNextPage,
-    loadPreviousPage,
+    changePage,
   };
 }

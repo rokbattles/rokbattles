@@ -39,7 +39,10 @@ export default function ReportsTableCells({ report, now }: ReportsTableCellsProp
           secondarySkinId={report.opponent.secondaryCommanderSkins?.["22"]}
         />
         {report.battles > 1 ? (
-          <Badge className="ml-1 align-middle tabular-nums" title="Battles">
+          <Badge
+            className="ml-1 align-middle tabular-nums max-sm:px-1 max-sm:py-0 max-sm:text-[11px] max-sm:text-zinc-200"
+            title="Battles"
+          >
             +{(report.battles - 1).toLocaleString()}
           </Badge>
         ) : null}

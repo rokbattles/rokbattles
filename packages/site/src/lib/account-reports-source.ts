@@ -13,12 +13,13 @@ export const accountReportLinks = [
 ] as const;
 
 /** Preserves the list's filters and pagination in the report link. */
-export function buildBattleReportHref(mailId: string, pathname: string, search: string) {
+export function battleReportLinks(pathname: string, search: string) {
   const list = accountReportLinks.find(({ href }) => href === pathname);
   const query = new URLSearchParams(search);
   query.set("from", list?.source ?? "reports");
 
-  return `/report/${encodeURIComponent(mailId)}?${query.toString()}`;
+  const suffix = query.toString();
+  return (mailId: string) => `/report/${encodeURIComponent(mailId)}?${suffix}`;
 }
 
 export function accountReportLinkFrom(source: string | undefined) {

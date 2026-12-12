@@ -24,9 +24,18 @@ export function CommanderIcon({
 }: CommanderIconProps) {
   const spriteUrls = getCommanderSprites(id, awakened === true, skinId);
 
-  if (!spriteUrls?.length) {
+  const portrait = spriteUrls?.at(-1);
+  if (!spriteUrls || !portrait) {
     return null;
   }
+
+  // Paint the shared frame and background behind the lazy-loaded portrait
+  // in CSS's front-to-back order, saving two image nodes per commander.
+  const backgroundImage = spriteUrls
+    .slice(0, -1)
+    .reverse()
+    .map((url) => `url("${url}")`)
+    .join(", ");
 
   return (
     <span
@@ -37,18 +46,17 @@ export function CommanderIcon({
       )}
       role="img"
     >
-      {spriteUrls.map((spriteUrl) => (
-        <Image
-          key={spriteUrl}
-          alt=""
-          className="object-contain"
-          fill
-          loading={loading}
-          sizes={sizes}
-          src={spriteUrl}
-          unoptimized
-        />
-      ))}
+      <Image
+        key={portrait}
+        alt=""
+        className="bg-contain bg-center bg-no-repeat object-contain"
+        style={{ backgroundImage }}
+        fill
+        loading={loading}
+        sizes={sizes}
+        src={portrait}
+        unoptimized
+      />
       {isPrimeCommander(id) ? (
         <span
           className="pointer-events-none absolute"

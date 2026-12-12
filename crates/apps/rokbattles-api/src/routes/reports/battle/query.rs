@@ -1,7 +1,9 @@
 use rustc_hash::FxHashMap;
 
 use crate::{
-    db::ReceiverCombatIndex, error::ApiError, routes::reports::common::query::parse_optional_i64,
+    db::{BattleListIndex, EarlyKvkSeason, ReceiverCombatIndex},
+    error::ApiError,
+    routes::reports::common::query::parse_optional_i64,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,9 +16,7 @@ pub(crate) enum ReportsFilterType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReportsFilterSubtype {
-    KvkSeason1,
-    KvkSeason2,
-    KvkSeason3,
+    EarlyKvk(EarlyKvkSeason),
     KvkSeasonOfConquest,
     ArkGoldenBattleground,
     ArkSilverBattleground,
@@ -51,6 +51,12 @@ pub(crate) enum ReceiverBattleKind {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(super) struct CommanderPair {
+    pub primary: Option<i64>,
+    pub secondary: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct ReportsRequest {
     pub before_cursor: Option<i64>,
     pub after_cursor: Option<i64>,
@@ -59,10 +65,7 @@ pub(crate) struct ReportsRequest {
     pub player_id: Option<i64>,
     pub receiver_id: Option<i64>,
     pub receiver_kind: Option<ReceiverBattleKind>,
-    pub sender_primary_commander_id: Option<i64>,
-    pub sender_secondary_commander_id: Option<i64>,
-    pub opponent_primary_commander_id: Option<i64>,
-    pub opponent_secondary_commander_id: Option<i64>,
+    pub(super) commanders: Option<CommanderPair>,
     pub rally_side: ReportsFilterSide,
     pub garrison_side: ReportsFilterSide,
     pub garrison_building_type: Option<ReportsGarrisonBuildingType>,
@@ -73,6 +76,43 @@ pub(crate) struct ReportsRequest {
 impl ReportsRequest {
     pub fn sort_direction(&self) -> i32 {
         if self.before_cursor.is_some() { 1 } else { -1 }
+    }
+
+    pub(super) fn feed_index(&self) -> Option<BattleListIndex> {
+        if self.player_id.is_some() {
+            return None;
+        }
+        if self.receiver_id.is_some() {
+            // Combat tabs have smaller role indexes. Open Field needs the
+            // receiver's PvP timeline, which also bounds commander lookups.
+            return (self.receiver_kind == Some(ReceiverBattleKind::OpenField))
+                .then_some(BattleListIndex::ReceiverPvp);
+        }
+
+        if self.filter_type == Some(ReportsFilterType::Strife) {
+            return Some(BattleListIndex::Strife);
+        }
+        if self.garrison_side != ReportsFilterSide::None {
+            return Some(if self.garrison_building_type.is_some() {
+                BattleListIndex::Building
+            } else {
+                BattleListIndex::Garrison
+            });
+        }
+        if self.rally_side != ReportsFilterSide::None {
+            return Some(BattleListIndex::Rally);
+        }
+
+        match (self.filter_type, self.filter_subtype) {
+            (Some(ReportsFilterType::Ark), _) => Some(BattleListIndex::Ark),
+            (Some(ReportsFilterType::Home), _) => Some(BattleListIndex::Home),
+            (Some(ReportsFilterType::Kvk), Some(ReportsFilterSubtype::EarlyKvk(season))) => {
+                Some(BattleListIndex::EarlyKvk(season))
+            }
+            // Either-side lookups can merge the two ordered commander scans.
+            _ if self.commanders.is_some() => None,
+            _ => Some(BattleListIndex::Pvp),
+        }
     }
 
     /// Returns the receiver and partial index for a list filtered by battle role.
@@ -112,37 +152,29 @@ pub(crate) fn parse_reports_request(
     if receiver_id.is_some_and(|id| id <= 0) {
         return Err(ApiError::bad_request("Invalid receiver governor id"));
     }
-    let sender_primary_commander_id = parse_optional_i64(
-        params.get("spc").map(String::as_str),
-        "Invalid sender primary commander id",
-    )?;
-    let sender_secondary_commander_id = parse_optional_i64(
-        params.get("ssc").map(String::as_str),
-        "Invalid sender secondary commander id",
-    )?;
-    let opponent_primary_commander_id = parse_optional_i64(
-        params.get("opc").map(String::as_str),
-        "Invalid opponent primary commander id",
-    )?;
-    let opponent_secondary_commander_id = parse_optional_i64(
-        params.get("osc").map(String::as_str),
-        "Invalid opponent secondary commander id",
-    )?;
+    let primary =
+        parse_optional_i64(params.get("pc").map(String::as_str), "Invalid primary commander id")?;
+    let secondary =
+        parse_optional_i64(params.get("sc").map(String::as_str), "Invalid secondary commander id")?;
+    if primary.is_some_and(|id| id <= 0) || secondary.is_some_and(|id| id <= 0) {
+        return Err(ApiError::bad_request("Invalid commander id"));
+    }
+    if primary.is_some() && primary == secondary {
+        return Err(ApiError::bad_request("Choose two different commanders"));
+    }
+    let commanders =
+        (primary.is_some() || secondary.is_some()).then_some(CommanderPair { primary, secondary });
 
-    let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?
-        .unwrap_or(ReportsFilterSide::None);
+    let rally_side = parse_filter_side(params.get("rs").map(String::as_str), "Invalid rally side")?;
     let garrison_side =
-        parse_filter_side(params.get("gs").map(String::as_str), "Invalid garrison side")?
-            .unwrap_or(ReportsFilterSide::None);
+        parse_filter_side(params.get("gs").map(String::as_str), "Invalid garrison side")?;
 
     if sides_overlap(rally_side, garrison_side) {
         return Err(ApiError::bad_request("Rally and garrison cannot overlap on the same side"));
     }
 
-    let garrison_building_type = parse_garrison_building_type(
-        params.get("gb").map(String::as_str),
-        "Invalid garrison building",
-    )?;
+    let garrison_building_type =
+        parse_garrison_building_type(params.get("gb").map(String::as_str))?;
 
     let open_field = match params.get("of").map(String::as_str) {
         Some("1") => true,
@@ -182,10 +214,7 @@ pub(crate) fn parse_reports_request(
         player_id,
         receiver_id,
         receiver_kind,
-        sender_primary_commander_id,
-        sender_secondary_commander_id,
-        opponent_primary_commander_id,
-        opponent_secondary_commander_id,
+        commanders,
         rally_side,
         garrison_side,
         garrison_building_type,
@@ -202,9 +231,11 @@ fn parse_filter_subtype(
     };
 
     let parsed = match (filter_type, value) {
-        (Some(ReportsFilterType::Kvk), "1") => ReportsFilterSubtype::KvkSeason1,
-        (Some(ReportsFilterType::Kvk), "2") => ReportsFilterSubtype::KvkSeason2,
-        (Some(ReportsFilterType::Kvk), "3") => ReportsFilterSubtype::KvkSeason3,
+        (Some(ReportsFilterType::Kvk), "1") => ReportsFilterSubtype::EarlyKvk(EarlyKvkSeason::One),
+        (Some(ReportsFilterType::Kvk), "2") => ReportsFilterSubtype::EarlyKvk(EarlyKvkSeason::Two),
+        (Some(ReportsFilterType::Kvk), "3") => {
+            ReportsFilterSubtype::EarlyKvk(EarlyKvkSeason::Three)
+        }
         (Some(ReportsFilterType::Kvk), "100") => ReportsFilterSubtype::KvkSeasonOfConquest,
         (Some(ReportsFilterType::Ark), "1") => ReportsFilterSubtype::ArkGoldenBattleground,
         (Some(ReportsFilterType::Ark), "6") => ReportsFilterSubtype::ArkSilverBattleground,
@@ -236,60 +267,56 @@ fn parse_filter_type(value: Option<&str>) -> Result<Option<ReportsFilterType>, A
 fn parse_filter_side(
     value: Option<&str>,
     error_message: &'static str,
-) -> Result<Option<ReportsFilterSide>, ApiError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-
-    let parsed = match value {
-        "none" => ReportsFilterSide::None,
-        "sender" => ReportsFilterSide::Sender,
-        "opponent" => ReportsFilterSide::Opponent,
-        "both" => ReportsFilterSide::Both,
-        _ => return Err(ApiError::bad_request(error_message)),
-    };
-
-    Ok(Some(parsed))
+) -> Result<ReportsFilterSide, ApiError> {
+    match value {
+        None | Some("none") => Ok(ReportsFilterSide::None),
+        Some("sender") => Ok(ReportsFilterSide::Sender),
+        Some("opponent") => Ok(ReportsFilterSide::Opponent),
+        Some("both") => Ok(ReportsFilterSide::Both),
+        _ => Err(ApiError::bad_request(error_message)),
+    }
 }
 
 fn parse_garrison_building_type(
     value: Option<&str>,
-    error_message: &'static str,
 ) -> Result<Option<ReportsGarrisonBuildingType>, ApiError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-
-    let parsed = match value {
-        "flag" => ReportsGarrisonBuildingType::Flag,
-        "fortress" => ReportsGarrisonBuildingType::Fortress,
-        "other" => ReportsGarrisonBuildingType::Other,
-        _ => return Err(ApiError::bad_request(error_message)),
-    };
-
-    Ok(Some(parsed))
+    match value {
+        None => Ok(None),
+        Some("flag") => Ok(Some(ReportsGarrisonBuildingType::Flag)),
+        Some("fortress") => Ok(Some(ReportsGarrisonBuildingType::Fortress)),
+        Some("other") => Ok(Some(ReportsGarrisonBuildingType::Other)),
+        _ => Err(ApiError::bad_request("Invalid garrison building")),
+    }
 }
 
 fn sides_overlap(a: ReportsFilterSide, b: ReportsFilterSide) -> bool {
-    (selection_has_side(a, ReportsFilterSide::Sender)
-        && selection_has_side(b, ReportsFilterSide::Sender))
-        || (selection_has_side(a, ReportsFilterSide::Opponent)
-            && selection_has_side(b, ReportsFilterSide::Opponent))
-}
-
-fn selection_has_side(selection: ReportsFilterSide, side: ReportsFilterSide) -> bool {
-    matches!(
-        (selection, side),
-        (ReportsFilterSide::Both, ReportsFilterSide::Sender)
-            | (ReportsFilterSide::Both, ReportsFilterSide::Opponent)
-            | (ReportsFilterSide::Sender, ReportsFilterSide::Sender)
-            | (ReportsFilterSide::Opponent, ReportsFilterSide::Opponent)
-    )
+    a != ReportsFilterSide::None
+        && b != ReportsFilterSide::None
+        && (a == b || a == ReportsFilterSide::Both || b == ReportsFilterSide::Both)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_same_commander_in_both_slots() {
+        parse_reports_request(&FxHashMap::from_iter([
+            ("pc".to_owned(), "103".to_owned()),
+            ("sc".to_owned(), "103".to_owned()),
+        ]))
+        .expect_err("a commander cannot occupy both slots");
+    }
+
+    #[test]
+    fn rejects_invalid_commander_ids() {
+        for slot in ["pc", "sc"] {
+            for id in ["", "0", "-1", "3.5", "bad", "9223372036854775808"] {
+                parse_reports_request(&FxHashMap::from_iter([(slot.to_owned(), id.to_owned())]))
+                    .expect_err("commander ids must be positive integers");
+            }
+        }
+    }
 
     #[test]
     fn parses_receiver_governor_id_separately_from_participant() {
@@ -367,6 +394,18 @@ mod tests {
         ]))
         .expect("parsed request");
         assert_eq!(parsed.rally_side, ReportsFilterSide::Sender);
+        assert_eq!(parsed.garrison_side, ReportsFilterSide::None);
+    }
+
+    #[test]
+    fn rejects_unknown_role_sides_and_building_types() {
+        for key in ["rs", "gs", "gb"] {
+            let params = FxHashMap::from_iter([(key.to_owned(), "invalid".to_owned())]);
+            assert!(
+                matches!(parse_reports_request(&params), Err(ApiError::BadRequest(_))),
+                "{key}"
+            );
+        }
     }
 
     #[test]
@@ -412,12 +451,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_overlapping_sides() {
-        let result = parse_reports_request(&FxHashMap::from_iter([
-            ("rs".to_string(), "both".to_string()),
-            ("gs".to_string(), "sender".to_string()),
-        ]));
-        result.expect_err("input should be rejected");
+    fn rally_and_garrison_must_be_on_opposite_sides() {
+        for rally in ["sender", "opponent", "both"] {
+            for garrison in ["sender", "opponent", "both"] {
+                let params = FxHashMap::from_iter([
+                    ("rs".to_owned(), rally.to_owned()),
+                    ("gs".to_owned(), garrison.to_owned()),
+                ]);
+                let opposite =
+                    matches!((rally, garrison), ("sender", "opponent") | ("opponent", "sender"));
+                assert_eq!(
+                    parse_reports_request(&params).is_ok(),
+                    opposite,
+                    "{rally} / {garrison}"
+                );
+            }
+        }
     }
 
     #[test]
