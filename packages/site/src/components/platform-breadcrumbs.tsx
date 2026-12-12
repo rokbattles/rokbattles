@@ -89,6 +89,7 @@ export function PlatformBreadcrumbs({ pathname }: { pathname: string }) {
   if (
     pathname.startsWith("/report/") ||
     pathname.startsWith("/account/pairings/") ||
+    pathname.startsWith("/olympian-arena/") ||
     pathname.startsWith("/account/olympian-arena/")
   ) {
     return (

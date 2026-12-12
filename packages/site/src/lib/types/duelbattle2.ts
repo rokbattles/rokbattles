@@ -1,3 +1,20 @@
+import type { ReportsListParticipant } from "./reports-list";
+
+export type OlympianArenaDuelSummary = {
+  duelId: number;
+  battles: number;
+  kvkMapcode: string;
+  kvkBanner: string | null;
+  winStreak: number;
+  mailTime: number;
+  killCount: number;
+  tradePercent: number;
+  entry: {
+    sender: ReportsListParticipant;
+    opponent: ReportsListParticipant;
+  };
+};
+
 export type DuelBattle2DetailResponse = {
   items: DuelBattle2DetailItem[];
 };

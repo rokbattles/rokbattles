@@ -1,8 +1,6 @@
 "use client";
 
-import { Link } from "@/components/ui/link";
 import { TableRow } from "@/components/ui/table";
-import { formatUtcDateTime } from "@/lib/datetime";
 import type { ReportsListItem } from "@/lib/types/reports-list";
 import ReportMapCell from "./report-map-cell";
 import ReportsTableCells from "./reports-table-cells";
@@ -53,15 +51,12 @@ export default function ReportsTableRow({
         onOpenOverview(report);
       }}
     >
-      <ReportMapCell mapcode={report.kvkMapcode} banner={report.kvkBanner}>
-        {/* One link spans the row. Avoid prefetching detail pages on every filter change. */}
-        <Link
-          href={href}
-          prefetch={false}
-          aria-label={`View battle report on ${report.kvkMapcode || "unknown map"}, ${formatUtcDateTime(report.timeStart)}`}
-          className="absolute inset-0 z-10 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
-        />
-      </ReportMapCell>
+      <ReportMapCell
+        mapcode={report.kvkMapcode}
+        banner={report.kvkBanner}
+        href={href}
+        time={report.timeStart}
+      />
       <ReportsTableCells report={report} now={now} />
     </TableRow>
   );
