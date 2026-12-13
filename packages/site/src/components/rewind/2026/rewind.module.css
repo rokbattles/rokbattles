@@ -1,0 +1,387 @@
+.world {
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  user-select: none;
+  touch-action: pinch-zoom;
+  color: #fff5d5;
+  text-align: center;
+  background: #050d28 url("/rewind/2026/kingdom.webp") center / cover no-repeat;
+}
+
+.world[data-final="false"][data-traveling="false"] {
+  cursor: pointer;
+}
+
+.world canvas,
+.vignette,
+.markers {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.vignette {
+  background:
+    radial-gradient(ellipse at center, transparent 38%, rgba(1, 4, 20, 0.44) 100%),
+    linear-gradient(#0106227a, transparent 55%, #00031c33);
+}
+
+.words {
+  position: absolute;
+  inset: 0;
+  filter: drop-shadow(0 3px 3px #010625ae) drop-shadow(0 0 24px #060f36);
+}
+
+.title,
+.caption,
+.wish {
+  position: absolute;
+  left: 50%;
+  top: 10%;
+  width: 100%;
+  transform: translateX(-50%);
+  animation: rise 0.85s both;
+  margin: 0;
+}
+
+.title {
+  font-size: min(17svh, 23vw, 185px);
+}
+
+.label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25em;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.26em;
+  font-size: clamp(12px, min(2.2svh, 3.1vw), 24px);
+  line-height: 1.45;
+  color: #ffe1a2;
+  margin: 0 0 0.7em;
+  padding-left: 0.26em;
+}
+
+.label::before,
+.label::after {
+  content: "";
+  width: min(8vw, 5em);
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #ffce7a);
+}
+
+.label::after {
+  transform: scaleX(-1);
+}
+
+.gold {
+  display: block;
+  font-family: var(--display), serif;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  background: linear-gradient(#ffdc83 0%, #fff8df 25%, #fff2be 47%, #ffd375 68%, #db782e 94%);
+  color: transparent;
+  background-clip: text;
+  filter: drop-shadow(0 2px 0 #9b4518);
+  text-shadow: none;
+  animation: rise 0.65s both;
+}
+
+.title i,
+.wish i {
+  display: block;
+  color: #fff9e3;
+  font:
+    400 0.78em / 1 var(--script),
+    cursive;
+  transform: rotate(-6deg);
+  margin-top: -0.24em;
+  text-shadow:
+    0 0 26px #ffc55265,
+    0 3px 5px #431618;
+}
+
+.caption {
+  top: 8%;
+  text-shadow:
+    0 2px 4px #000522,
+    0 0 14px #030e33;
+}
+
+.record {
+  margin: 1.5svh auto 0;
+  max-width: 92vw;
+  animation: rise 0.85s both;
+}
+
+.record bdi {
+  display: block;
+  font-size: clamp(15px, min(4vw, 2.85svh), 32px);
+  font-weight: 600;
+  line-height: 1.45;
+  color: #fff4cc;
+  overflow-wrap: anywhere;
+}
+
+.details {
+  display: flex;
+  gap: min(7vw, 72px);
+  justify-content: center;
+  margin-top: 2svh;
+  animation: rise 0.9s 0.15s both;
+}
+
+.record span,
+.details span {
+  display: block;
+  text-transform: uppercase;
+  font-size: clamp(10px, min(2.5vw, 1.65svh), 18px);
+  font-weight: 650;
+  letter-spacing: 0.15em;
+  color: #ffdfa1;
+}
+
+.record strong,
+.details strong {
+  display: block;
+  margin-top: 0.2em;
+}
+
+.record strong span,
+.details strong span {
+  color: #fff5d5;
+  font:
+    700 min(4.5svh, 4.3vw, 48px) / 1.2 var(--display),
+    serif;
+  letter-spacing: 0;
+}
+
+.wish {
+  top: 12%;
+  font-size: min(16svh, 15vw, 190px);
+}
+
+.wish i {
+  margin: 0 0 0.4em;
+  transform: rotate(-4deg);
+}
+
+.world button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.world :where(button):focus-visible {
+  outline: 2px solid #fff8c9;
+  outline-offset: 4px;
+}
+
+.markers {
+  pointer-events: none;
+}
+
+.markers button,
+.world .back {
+  position: absolute;
+  top: 74%;
+  left: 50%;
+  translate: -50% -50%;
+  pointer-events: auto;
+  border-radius: 50%;
+  transition:
+    scale 0.25s,
+    opacity 0.3s;
+}
+
+.world button:disabled {
+  pointer-events: none;
+}
+
+.markers button:enabled:hover,
+:where(.back:enabled):hover {
+  scale: 1.16;
+}
+
+.dispatch {
+  width: clamp(122px, min(26svh, 42vw), 255px);
+  filter: drop-shadow(0 0 14px #ffa428cf) drop-shadow(0 0 35px #ff8a20a1);
+  animation: float 3s ease-in-out infinite;
+}
+
+.dispatch svg {
+  display: block;
+  width: 100%;
+  filter: drop-shadow(0 5px 3px #3b131b);
+}
+
+.dispatch::before,
+.spark::before {
+  content: "";
+  position: absolute;
+  width: 100%;
+  aspect-ratio: 1;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  background: radial-gradient(#fffac9, #ffb32888 25%, transparent 68%);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.spark {
+  width: clamp(54px, 10svh, 100px);
+  height: clamp(54px, 10svh, 100px);
+}
+
+.spark::before {
+  width: 80%;
+  border-radius: 50%;
+  border: 1px solid #fff7c6;
+  box-shadow:
+    0 0 12px #ffa63e,
+    inset 0 0 8px #ffad36;
+}
+
+.spark::after {
+  content: "";
+  position: absolute;
+  inset: 22%;
+  background: #fffde4;
+  clip-path: polygon(50% 0, 59% 39%, 91% 50%, 59% 61%, 50% 100%, 41% 61%, 9% 50%, 41% 39%);
+}
+
+.spark:disabled {
+  opacity: 0;
+}
+
+.world .back,
+.world .replay {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  background: #0a102552;
+  border: 1px solid #fff0bb78;
+}
+
+.world .back {
+  left: max(38px, 4vw);
+  top: max(38px, 7svh);
+}
+
+.world .replay {
+  top: 87%;
+}
+
+.words,
+.markers {
+  transition: opacity 0.32s;
+}
+
+.world[data-traveling="true"] :is(.words, .markers, .back) {
+  opacity: 0;
+}
+
+.hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+@keyframes float {
+  50% {
+    transform: translateY(-9%) rotate(-3deg);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    scale: 1.23;
+    opacity: 0.48;
+  }
+}
+
+@keyframes rise {
+  from {
+    translate: 0 16px;
+    opacity: 0;
+  }
+
+  to {
+    translate: 0;
+    opacity: 1;
+  }
+}
+
+@media (max-aspect-ratio: 1) {
+  .title {
+    top: 15%;
+    font-size: min(27vw, 17svh);
+  }
+
+  .caption {
+    top: max(11%, 76px);
+  }
+
+  .details {
+    gap: 5vw;
+  }
+
+  .label {
+    letter-spacing: 0.14em;
+    gap: 0.72em;
+  }
+
+  .record strong span,
+  .details strong span {
+    font-size: 4.45vw;
+  }
+}
+
+@media (max-height: 460px) {
+  .label {
+    font-size: 10px;
+    margin-bottom: 0.3em;
+  }
+
+  .caption {
+    top: 6%;
+  }
+
+  .details {
+    margin-top: 1svh;
+  }
+
+  .record strong,
+  .details strong {
+    margin: 0;
+  }
+
+  .world .back,
+  .world .replay {
+    width: 40px;
+    height: 40px;
+  }
+
+  .dispatch {
+    width: 100px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .world *,
+  .world *::before {
+    animation: none;
+    transition: none;
+  }
+}
