@@ -22,6 +22,7 @@ export function SettingsPage(): ReactNode {
     pendingSetting,
     updateAutoUpdate,
     updateAutoStart,
+    updateDiscordPresence,
     updateStartInTray,
     updateCloseBehavior,
   } = useAppSettings();
@@ -94,6 +95,22 @@ export function SettingsPage(): ReactNode {
               options={closeBehaviorOptions}
               disabled={isCloseBehaviorPending}
               onChange={(value) => updateCloseBehavior(parseCloseBehavior(value))}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-2">
+            <div>
+              <span className="text-sm/6 font-medium text-white">Discord Rich Presence</span>
+              <p className="text-sm/5 text-zinc-400">
+                Show ROK Battles on your Discord profile while the app is running.
+              </p>
+            </div>
+            <Switch
+              label="Discord Rich Presence"
+              value={toggleValue(settings?.discord_presence ?? false)}
+              options={toggleOptions}
+              disabled={!settings || pendingSetting === "discord_presence"}
+              onChange={(value) => updateDiscordPresence(value === "enabled")}
             />
           </div>
         </div>
