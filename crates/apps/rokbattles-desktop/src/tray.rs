@@ -86,7 +86,7 @@ pub(crate) fn setup_tray(app: &tauri::App<tauri::Wry>, status: WatcherStatus) ->
         .show_menu_on_left_click(false);
 
     if let Some(icon) = app.default_window_icon().cloned() {
-        tray = tray.icon(icon);
+        tray = tray.icon_templated(icon);
     }
 
     tray.build(app)?;
