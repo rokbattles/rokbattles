@@ -230,6 +230,7 @@ fn map_banner(map: &str) -> Option<String> {
         "LostLand_Map_18_v2" => "img_ServerBanner18.png",
         "LostLand_Map_20_v2" => "img_ServerBanner20.png",
         "LostLand_Map_21_v2" => "img_ServerBannerS21.png",
+        "LostLand_Map_22_v2" => "img_ServerBannerS22.png",
         _ => return None,
     };
     banner_url(filename)
@@ -334,13 +335,21 @@ mod tests {
     }
 
     #[test]
-    fn strife_of_the_eight_and_shifting_gears_resolve_to_sprite_banners() {
+    fn known_kvk_maps_resolve_to_sprite_banners() {
         let context = BattleMapContext::Kvk { server_id: 16053, time: 1500 };
         for (map, url) in [
             ("LostLand_Map_5_v2", "https://cdn.rokbattles.com/game/sprites/img_ServerBanner6.png"),
             (
                 "LostLand_Map_18_v2",
                 "https://cdn.rokbattles.com/game/sprites/img_ServerBanner18.png",
+            ),
+            (
+                "LostLand_Map_21_v2",
+                "https://cdn.rokbattles.com/game/sprites/img_ServerBannerS21.png",
+            ),
+            (
+                "LostLand_Map_22_v2",
+                "https://cdn.rokbattles.com/game/sprites/img_ServerBannerS22.png",
             ),
         ] {
             let mut info = snapshot();
