@@ -172,39 +172,21 @@ impl ProgramApplicationsStore {
         Ok(result.matched_count == 1)
     }
 
-    /// Grants the program role if the account does not already have it.
-    ///
+    /// Applies the program role and any program attributes in one user update.
     /// A missing or null roles field is treated as an empty list. Returns
     /// `false` if the account is missing.
-    pub(crate) async fn grant_role(
+    pub(crate) async fn apply_approval(
         &self,
         application: &ProgramApplication,
     ) -> mongodb::error::Result<bool> {
-        let role = to_bson(&application.program.role())?;
-        let update = vec![doc! {
-            "$set": {
-                "roles": {
-                    "$let": {
-                        "vars": { "current_roles": { "$ifNull": ["$roles", []] } },
-                        "in": {
-                            "$cond": [
-                                { "$in": [role.clone(), "$$current_roles"] },
-                                "$$current_roles",
-                                { "$concatArrays": ["$$current_roles", [role]] },
-                            ],
-                        },
-                    },
-                },
-            },
-        }];
-
+        let update = vec![approval_user_update(application)?];
         let result =
             self.users.update_one(doc! { "discordId": &application.user_id }, update).await?;
 
         Ok(result.matched_count == 1)
     }
 
-    /// Marks a reserved application as approved after granting its program role.
+    /// Marks a reserved application as approved after updating the user.
     pub(crate) async fn complete_approval(
         &self,
         id: ObjectId,
@@ -240,6 +222,37 @@ impl ProgramApplicationsStore {
     }
 }
 
+fn approval_user_update(application: &ProgramApplication) -> mongodb::error::Result<Document> {
+    let role = to_bson(&application.program.role())?;
+    let mut fields = doc! {
+        "roles": {
+            "$let": {
+                "vars": { "current_roles": { "$ifNull": ["$roles", []] } },
+                "in": {
+                    "$cond": [
+                        { "$in": [role.clone(), "$$current_roles"] },
+                        "$$current_roles",
+                        { "$concatArrays": ["$$current_roles", [role]] },
+                    ],
+                },
+            },
+        },
+    };
+
+    if application.program == Program::ContentCreator
+        && let Some(link) = application
+            .form
+            .iter()
+            .find(|answer| answer.question == Program::ContentCreator.question())
+            .map(|answer| answer.answer.as_str())
+            .filter(|answer| !answer.trim().is_empty())
+    {
+        fields.insert("attributes.yt_channel", doc! { "$literal": link });
+    }
+
+    Ok(doc! { "$set": fields })
+}
+
 fn open_application_index() -> IndexModel {
     IndexModel::builder()
         .keys(doc! { "userId": 1, "program": 1 })
@@ -250,4 +263,71 @@ fn open_application_index() -> IndexModel {
                 .build(),
         )
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn application(program: Program, form: Vec<FormAnswer>) -> ProgramApplication {
+        let now = DateTime::now();
+
+        ProgramApplication {
+            id: ObjectId::new(),
+            user_id: "user".to_owned(),
+            program,
+            form,
+            status: "open".to_owned(),
+            approval_started: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn creator_approval_sets_the_submitted_channel_alongside_the_role() {
+        let link = "https://www.youtube.com/@creator";
+        let application = application(
+            Program::ContentCreator,
+            vec![
+                FormAnswer {
+                    question: "Why are you applying?".to_owned(),
+                    answer: "Plans".to_owned(),
+                },
+                FormAnswer {
+                    question: Program::ContentCreator.question().to_owned(),
+                    answer: link.to_owned(),
+                },
+            ],
+        );
+
+        let update = approval_user_update(&application).expect("approval update");
+        let fields = update.get_document("$set").expect("fields set together");
+
+        assert!(fields.contains_key("roles"));
+        assert_eq!(
+            fields.get_document("attributes.yt_channel").expect("channel attribute"),
+            &doc! { "$literal": link },
+        );
+    }
+
+    #[test]
+    fn developer_and_legacy_linkless_approvals_leave_attributes_alone() {
+        for (program, form) in [
+            (
+                Program::DeveloperProgram,
+                vec![FormAnswer {
+                    question: Program::DeveloperProgram.question().to_owned(),
+                    answer: "https://www.youtube.com/@creator".to_owned(),
+                }],
+            ),
+            (Program::ContentCreator, vec![]),
+        ] {
+            let update =
+                approval_user_update(&application(program, form)).expect("approval update");
+            let fields = update.get_document("$set").expect("fields set together");
+
+            assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), ["roles"]);
+        }
+    }
 }
