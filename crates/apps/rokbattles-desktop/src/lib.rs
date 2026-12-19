@@ -12,6 +12,7 @@ mod desktop_auth;
 #[cfg(target_os = "macos")]
 mod directory_access;
 mod directory_operations;
+mod discord_presence;
 mod mailcache_discovery;
 mod shell;
 mod tray;
@@ -247,6 +248,7 @@ struct AppSettings {
     auto_update: bool,
     auto_start: bool,
     start_in_tray: bool,
+    discord_presence: bool,
     close_behavior: CloseBehavior,
     tray_supported: bool,
     flatpak: bool,
@@ -399,12 +401,26 @@ fn set_start_in_tray(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_discord_presence(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let saved =
+        app.state::<app_config::ConfigStore>().update(|config| config.discord_presence = enabled);
+    // Publication may have succeeded even if syncing the settings directory failed.
+    let active = match &saved {
+        Ok(()) => enabled,
+        Err(_) => app_config::read_config(&app).is_ok_and(|config| config.discord_presence),
+    };
+    app.state::<discord_presence::Presence>().set_enabled(active)?;
+    saved.map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
 fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
     let config = app_config::read_config(&app).map_err(|error| format!("{error:#}"))?;
 
     Ok(AppSettings {
         auto_update: !is_flatpak() && config.auto_update,
         auto_start: !is_flatpak() && config.auto_start,
+        discord_presence: config.discord_presence,
         start_in_tray: tray_supported() && config.start_in_tray,
         close_behavior: config.close_behavior,
         tray_supported: tray_supported(),
@@ -549,6 +565,9 @@ pub fn run() {
                 }
             }
 
+            let enabled = app_config::read_config(app.handle()).is_ok_and(|config| config.discord_presence);
+            app.manage(discord_presence::Presence::start(enabled));
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let auto_update = match app_config::get_auto_update(&handle) {
@@ -578,6 +597,7 @@ pub fn run() {
             set_auto_update,
             set_auto_start,
             set_start_in_tray,
+            set_discord_presence,
             get_app_settings,
             request_app_quit,
             minimize_to_tray,

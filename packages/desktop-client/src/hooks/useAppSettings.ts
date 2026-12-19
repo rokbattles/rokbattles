@@ -7,10 +7,16 @@ import {
   setAutoStart,
   setAutoUpdate,
   setCloseBehavior,
+  setDiscordPresence,
   setStartInTray,
 } from "../lib/tauri-client.ts";
 
-type PendingSetting = "auto_update" | "auto_start" | "start_in_tray" | "close_behavior";
+type PendingSetting =
+  | "auto_update"
+  | "auto_start"
+  | "start_in_tray"
+  | "close_behavior"
+  | "discord_presence";
 
 type UseAppSettingsResult = {
   settings: AppSettings | null;
@@ -18,6 +24,7 @@ type UseAppSettingsResult = {
   pendingSetting: PendingSetting | null;
   updateAutoUpdate: (enabled: boolean) => void;
   updateAutoStart: (enabled: boolean) => void;
+  updateDiscordPresence: (enabled: boolean) => void;
   updateStartInTray: (enabled: boolean) => void;
   updateCloseBehavior: (behavior: CloseBehavior) => void;
 };
@@ -77,6 +84,14 @@ export function useAppSettings(): UseAppSettingsResult {
     [saveSetting]
   );
 
+  const updateDiscordPresence = useCallback(
+    (enabled: boolean) => {
+      setSettings((current) => (current ? { ...current, discord_presence: enabled } : current));
+      void saveSetting("discord_presence", () => setDiscordPresence(enabled));
+    },
+    [saveSetting]
+  );
+
   const updateStartInTray = useCallback(
     (enabled: boolean) => {
       setSettings((current) => (current ? { ...current, start_in_tray: enabled } : current));
@@ -99,6 +114,7 @@ export function useAppSettings(): UseAppSettingsResult {
     pendingSetting,
     updateAutoUpdate,
     updateAutoStart,
+    updateDiscordPresence,
     updateStartInTray,
     updateCloseBehavior,
   };

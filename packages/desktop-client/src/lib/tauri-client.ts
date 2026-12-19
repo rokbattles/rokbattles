@@ -33,6 +33,7 @@ export function openFeedback(): Promise<void> {
 export type AppSettings = {
   auto_update: boolean;
   auto_start: boolean;
+  discord_presence: boolean;
   start_in_tray: boolean;
   close_behavior: CloseBehavior;
   tray_supported: boolean;
@@ -92,6 +93,10 @@ export function setAutoUpdate(enabled: boolean): Promise<unknown> {
 
 export function setAutoStart(enabled: boolean): Promise<unknown> {
   return invoke("set_auto_start", { enabled });
+}
+
+export function setDiscordPresence(enabled: boolean): Promise<void> {
+  return invoke("set_discord_presence", { enabled });
 }
 
 export function setStartInTray(enabled: boolean): Promise<unknown> {
