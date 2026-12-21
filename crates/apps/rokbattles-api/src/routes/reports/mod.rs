@@ -6,3 +6,100 @@ pub mod duelbattle2;
 
 const PAGE_SIZE: usize = 25;
 const FETCH_LIMIT: i64 = PAGE_SIZE as i64 + 1;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use mongodb::Client;
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    use crate::{
+        build_router,
+        db::{
+            GameLocalizationStore, GameQueryStore, MongoAuthStore, ReportsStore,
+            TerritoryPlannerV2Store,
+        },
+        rate_limit::RateLimitMode,
+        state::{AppState, DiscordOAuthConfig},
+    };
+
+    async fn report_router() -> Router {
+        let db = Client::with_uri_str("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=100")
+            .await
+            .expect("construct fixture client")
+            .database("unused");
+        let state = AppState::new(
+            Arc::new(MongoAuthStore::new(db.clone())),
+            GameQueryStore::new(db.clone()),
+            GameLocalizationStore::new(db.clone()),
+            ReportsStore::new(db.clone()),
+            TerritoryPlannerV2Store::new(db),
+            DiscordOAuthConfig {
+                client_id: "unused".into(),
+                client_secret: "unused".into(),
+                redirect_uri: "http://localhost/unused".into(),
+            },
+            None,
+        );
+        build_router(Arc::new(state), RateLimitMode::Local)
+    }
+
+    async fn assert_invalid_query(router: &Router, uri: &str, error: &str) {
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).expect("fixture request"))
+            .await
+            .expect("route response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json", "{uri}");
+        let bytes = to_bytes(response.into_body(), 1024).await.expect("error body");
+        let body: Value = serde_json::from_slice(&bytes).expect("error JSON");
+        assert_eq!(body["error"], error, "{uri}");
+    }
+
+    #[tokio::test]
+    async fn report_list_rejects_invalid_cursors_and_ids_before_accessing_the_database() {
+        let router = report_router().await;
+        for path in ["/v1/reports/battle", "/v1/reports/duelbattle2"] {
+            for (query, error) in [
+                ("before=invalid-input", "Invalid before cursor"),
+                ("after=9223372036854775808", "Invalid after cursor"),
+                // The valid before cursor takes precedence even if after is malformed.
+                ("before=100&after=invalid-input&pc=invalid-input", "Invalid primary commander id"),
+                ("sc=invalid-input", "Invalid secondary commander id"),
+                ("pc=0", "Invalid commander id"),
+                ("pc=103&sc=103", "Choose two different commanders"),
+                ("pid=0", "Invalid governor id"),
+                ("pid=-1", "Invalid governor id"),
+                ("pid=invalid-input", "Invalid governor id"),
+            ] {
+                assert_invalid_query(&router, &format!("{path}?{query}"), error).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn battle_list_rejects_incompatible_filters_before_accessing_the_database() {
+        let router = report_router().await;
+        for (query, error) in [
+            ("type=home&subtype=1", "Invalid subtype for type"),
+            ("rs=sender&gs=sender", "Rally and garrison cannot overlap on the same side"),
+            ("of=1&gs=sender", "Open field cannot be combined with rally or garrison"),
+            ("kind=rally", "Battle kind requires a receiver"),
+            (
+                "kind=swarming&receiver=123&rs=both",
+                "Battle kind cannot be combined with side filters",
+            ),
+            ("receiver=-1", "Invalid receiver governor id"),
+        ] {
+            assert_invalid_query(&router, &format!("/v1/reports/battle?{query}"), error).await;
+        }
+    }
+}
