@@ -120,6 +120,22 @@ pub struct ReportsStore {
     g_rok_prec_cmdr_pairings_v2_presoc: Collection<Document>,
 }
 
+async fn ensure_group(
+    group: &'static str,
+    operation: impl Future<Output = mongodb::error::Result<()>>,
+) -> mongodb::error::Result<()> {
+    let started = std::time::Instant::now();
+    tracing::debug!(group, "Report index group started");
+    let result = operation.await;
+    let duration_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    if result.is_ok() {
+        tracing::debug!(group, duration_ms, "Report index group completed");
+    } else {
+        tracing::error!(group, duration_ms, "Report index group failed");
+    }
+    result
+}
+
 impl ReportsStore {
     /// Create the store from a Mongo database handle.
     pub fn new(db: mongodb::Database) -> Self {
@@ -156,6 +172,15 @@ impl ReportsStore {
 
     /// Creates the indexes used to query reports and refresh governor claims.
     pub async fn ensure_indexes(&self) -> mongodb::error::Result<()> {
+        // Battle queries use named hints. Claims and precomputed data rely on
+        // unique keys. Keep every group on the readiness path and fail fast.
+        ensure_group("battle", self.ensure_battle_indexes()).await?;
+        ensure_group("mail", self.ensure_mail_indexes()).await?;
+        ensure_group("claims", self.ensure_claim_indexes()).await?;
+        ensure_group("precomputed", self.ensure_precomputed_indexes()).await
+    }
+
+    async fn ensure_battle_indexes(&self) -> mongodb::error::Result<()> {
         let pvp_options = IndexOptions::builder()
             .partial_filter_expression(doc! { "opponents.player_id": { "$gt": 0 } })
             .build();
@@ -275,6 +300,10 @@ impl ReportsStore {
         // Build the public feed indexes together so upgrades need one collection scan.
         self.mails_battle.create_indexes(BattleListIndex::models()).await?;
 
+        Ok(())
+    }
+
+    async fn ensure_mail_indexes(&self) -> mongodb::error::Result<()> {
         let duel_models = vec![
             IndexModel::builder()
                 .keys(doc! { "sender.duel.team_id": 1, "metadata.mail_time": 1 })
@@ -407,6 +436,10 @@ impl ReportsStore {
             .create_index(IndexModel::builder().keys(doc! { "metadata.mail_receiver": 1 }).build())
             .await?;
 
+        Ok(())
+    }
+
+    async fn ensure_claim_indexes(&self) -> mongodb::error::Result<()> {
         let claimed_governor_models = vec![
             IndexModel::builder()
                 .keys(doc! { "overlayTokenHash": 1 })
@@ -442,6 +475,10 @@ impl ReportsStore {
             self.claimed_governors.create_index(model).await?;
         }
 
+        Ok(())
+    }
+
+    async fn ensure_precomputed_indexes(&self) -> mongodb::error::Result<()> {
         let precomputed_barbarian_models = vec![
             IndexModel::builder()
                 .keys(doc! { "kind": 1, "level": 1 })
