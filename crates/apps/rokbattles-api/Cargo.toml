@@ -10,7 +10,7 @@ doctest = false
 [dependencies]
 rustc-hash.workspace = true
 async-trait.workspace = true
-axum = { workspace = true, features = ["form", "http1", "json", "query", "tokio", "tracing"] }
+axum = { workspace = true, features = ["form", "http1", "json", "matched-path", "query", "tokio", "tracing"] }
 base64.workspace = true
 dotenvy.workspace = true
 futures = { workspace = true, features = ["std"] }

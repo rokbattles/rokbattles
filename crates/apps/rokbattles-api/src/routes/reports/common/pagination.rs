@@ -11,7 +11,7 @@ pub(crate) struct CursorPage<T> {
 /// When `before_cursor` is set, the query runs in ascending order, so we reverse
 /// rows before returning to keep response order consistent.
 pub(crate) fn paginate_cursor_rows<T, F>(
-    rows: Vec<T>,
+    mut rows: Vec<T>,
     fetched_documents: usize,
     page_size: usize,
     before_cursor: Option<i64>,
@@ -22,45 +22,23 @@ where
     F: Fn(&T) -> i64,
 {
     let has_more_in_query_direction = fetched_documents > page_size;
-    let paged_rows = if has_more_in_query_direction {
-        rows.into_iter().take(page_size).collect::<Vec<_>>()
-    } else {
-        rows
-    };
+    if has_more_in_query_direction {
+        rows.truncate(page_size);
+    }
 
-    let ordered_rows = if before_cursor.is_some() {
-        paged_rows.into_iter().rev().collect::<Vec<_>>()
-    } else {
-        paged_rows
-    };
+    if before_cursor.is_some() {
+        rows.reverse();
+    }
 
-    let first_row = ordered_rows.first();
-    let last_row = ordered_rows.last();
-    let is_initial_page = before_cursor.is_none() && after_cursor.is_none();
+    let has_previous =
+        after_cursor.is_some() || (before_cursor.is_some() && has_more_in_query_direction);
+    let previous_before =
+        rows.first().filter(|_| has_previous).map(|row| cursor_value(row).to_string());
 
-    let previous_before = if let Some(first_row) = first_row {
-        if !is_initial_page
-            && (after_cursor.is_some() || (before_cursor.is_some() && has_more_in_query_direction))
-        {
-            Some(cursor_value(first_row).to_string())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let has_next = before_cursor.is_some() || has_more_in_query_direction;
+    let next_after = rows.last().filter(|_| has_next).map(|row| cursor_value(row).to_string());
 
-    let next_after = if let Some(last_row) = last_row {
-        if before_cursor.is_some() || has_more_in_query_direction {
-            Some(cursor_value(last_row).to_string())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    CursorPage { items: ordered_rows, next_after, previous_before }
+    CursorPage { items: rows, next_after, previous_before }
 }
 
 #[cfg(test)]
@@ -120,6 +98,41 @@ mod tests {
                 previous_before: Some("6".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn terminal_before_page_has_next_but_no_previous_token() {
+        let page = paginate_cursor_rows(vec![1_i64, 2], 2, 3, Some(3), None, |value| *value);
+
+        assert_eq!(
+            page,
+            CursorPage {
+                items: vec![2, 1],
+                next_after: Some("1".to_string()),
+                previous_before: None,
+            }
+        );
+    }
+
+    #[test]
+    fn preserves_query_lookahead_when_mapping_skips_rows() {
+        let page = paginate_cursor_rows(vec![7_i64, 5], 4, 3, None, Some(8), |value| *value);
+
+        assert_eq!(
+            page,
+            CursorPage {
+                items: vec![7, 5],
+                next_after: Some("5".to_string()),
+                previous_before: Some("7".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn entirely_skipped_rows_have_no_cursor_tokens_even_with_lookahead() {
+        let page = paginate_cursor_rows(Vec::<i64>::new(), 4, 3, Some(10), None, |value| *value);
+
+        assert_eq!(page, CursorPage { items: Vec::new(), next_after: None, previous_before: None });
     }
 
     #[test]

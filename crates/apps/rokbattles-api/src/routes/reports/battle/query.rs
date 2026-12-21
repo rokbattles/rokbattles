@@ -134,6 +134,9 @@ pub(crate) fn parse_reports_request(
         parse_filter_subtype(filter_type, params.get("subtype").map(String::as_str))?;
     let player_id =
         parse_optional_i64(params.get("pid").map(String::as_str), "Invalid governor id")?;
+    if player_id.is_some_and(|id| id <= 0) {
+        return Err(ApiError::bad_request("Invalid governor id"));
+    }
     let receiver_id = parse_optional_i64(
         params.get("receiver").map(String::as_str),
         "Invalid receiver governor id",

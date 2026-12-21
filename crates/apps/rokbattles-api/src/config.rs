@@ -1,11 +1,11 @@
 //! API configuration loaded from environment variables.
 
-use std::env;
+use std::{env, fmt};
 
 use crate::rate_limit::RateLimitMode;
 
 /// Runtime settings for the API process.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub bind_addr: String,
     pub rate_limit_mode: RateLimitMode,
@@ -17,6 +17,16 @@ pub struct Config {
     pub kdmt_token: Option<String>,
     pub turnstile_secret_key: Option<String>,
     pub turnstile_hostnames: Vec<String>,
+}
+
+// Only explicitly safe, typed values are eligible for diagnostic output.
+// Environment-provided strings may contain credentials, even within URLs.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("rate_limit_mode", &self.rate_limit_mode)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Errors for missing or invalid config.
@@ -110,6 +120,27 @@ mod tests {
         assert_eq!(cfg.kdmt_token, None);
         assert_eq!(cfg.turnstile_secret_key, None);
         assert!(cfg.turnstile_hostnames.is_empty());
+    }
+
+    #[test]
+    fn debug_output_excludes_environment_values() {
+        let cfg = Config::from_lookup(lookup(FxHashMap::from_iter([
+            ("BIND_ADDR", "127.0.0.1:8191"),
+            ("MONGODB_URI", "mongodb://user:synthetic-mongo-password@localhost/db"),
+            ("DISCORD_CLIENT_ID", "synthetic-discord-id"),
+            ("DISCORD_CLIENT_SECRET", "synthetic-discord-secret"),
+            ("DISCORD_REDIRECT_URI", "https://example.test/callback?code=synthetic-code"),
+            ("RATE_LIMIT_MODE", "cloudflare"),
+            ("PK_TOKEN", "synthetic-pk-token"),
+            ("KDMT_TOKEN", "synthetic-kdmt-token"),
+            ("TURNSTILE_SECRET_KEY", "synthetic-turnstile-secret"),
+            ("TURNSTILE_HOSTNAMES", "first.example.test, second.example.test"),
+        ])))
+        .expect("config");
+
+        // Check the entire allowlist in both Debug formats, including future fields.
+        assert_eq!(format!("{cfg:?}"), "Config { rate_limit_mode: Cloudflare, .. }");
+        assert_eq!(format!("{cfg:#?}"), "Config {\n    rate_limit_mode: Cloudflare,\n    ..\n}");
     }
 
     #[test]

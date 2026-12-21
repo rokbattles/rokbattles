@@ -64,17 +64,18 @@ impl ApiError {
         }
     }
 
-    fn body(&self) -> ErrorResponse {
-        match self {
-            ApiError::BadRequest(message) => ErrorResponse { error: message.clone() },
-            ApiError::Conflict(message) => ErrorResponse { error: message.clone() },
-            ApiError::NotFound(message) => ErrorResponse { error: message.clone() },
-            ApiError::Unauthorized => ErrorResponse { error: "unauthorized".to_string() },
-            ApiError::Forbidden(message) | ApiError::Gone(message) => {
-                ErrorResponse { error: message.clone() }
-            }
-            ApiError::Internal(_) => ErrorResponse { error: "internal-server-error".to_string() },
-        }
+    fn into_body(self) -> ErrorResponse {
+        let error = match self {
+            ApiError::BadRequest(message)
+            | ApiError::Conflict(message)
+            | ApiError::NotFound(message)
+            | ApiError::Forbidden(message)
+            | ApiError::Gone(message) => message,
+            ApiError::Unauthorized => "unauthorized".to_string(),
+            ApiError::Internal(_) => "internal-server-error".to_string(),
+        };
+
+        ErrorResponse { error }
     }
 }
 
@@ -86,7 +87,42 @@ struct ErrorResponse {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status_code();
-        let body = Json(self.body());
+        let body = Json(self.into_body());
         (status, body).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn error_responses_keep_status_and_json_contract() {
+        let cases = [
+            (ApiError::bad_request("bad input"), StatusCode::BAD_REQUEST, "bad input"),
+            (ApiError::conflict("duplicate"), StatusCode::CONFLICT, "duplicate"),
+            (ApiError::not_found("missing"), StatusCode::NOT_FOUND, "missing"),
+            (ApiError::unauthorized(), StatusCode::UNAUTHORIZED, "unauthorized"),
+            (ApiError::Forbidden("denied".into()), StatusCode::FORBIDDEN, "denied"),
+            (ApiError::Gone("gone".into()), StatusCode::GONE, "gone"),
+            (
+                ApiError::internal("internal-only diagnostic"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-server-error",
+            ),
+        ];
+
+        for (error, expected_status, expected_message) in cases {
+            let response = error.into_response();
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers()["content-type"], "application/json");
+
+            let bytes = to_bytes(response.into_body(), 1024).await.expect("response body");
+            let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON response");
+            assert_eq!(body, json!({ "error": expected_message }));
+        }
     }
 }

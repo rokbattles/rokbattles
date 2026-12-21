@@ -215,7 +215,13 @@ async fn get_discord_callback(
     let desktop_login = oauth_state.desktop.clone();
     match (finish_discord_login(&state, &code, oauth_state).await, desktop_login) {
         (Err(error), Some(login)) => {
-            tracing::warn!(%error, "desktop Discord sign-in failed");
+            // Internal errors may contain database command data; log only the outcome.
+            tracing::warn!(
+                internal = matches!(&error, ApiError::Internal(_)),
+                authorization_denied =
+                    matches!(&error, ApiError::Unauthorized | ApiError::Forbidden(_)),
+                "desktop Discord sign-in failed"
+            );
             desktop::callback(&login, "error", "sign_in_failed")
         }
         (result, _) => result,
