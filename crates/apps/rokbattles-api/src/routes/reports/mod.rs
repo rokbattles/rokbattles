@@ -67,7 +67,10 @@ mod tests {
     #[tokio::test]
     async fn report_list_rejects_invalid_cursors_and_ids_before_accessing_the_database() {
         let router = report_router().await;
-        for path in ["/v1/reports/battle", "/v1/reports/duelbattle2"] {
+        for (path, invalid_governor) in [
+            ("/v1/reports/battle", "Invalid governor id"),
+            ("/v1/reports/duelbattle2", "Invalid governorId"),
+        ] {
             for (query, error) in [
                 ("before=invalid-input", "Invalid before cursor"),
                 ("after=9223372036854775808", "Invalid after cursor"),
@@ -76,9 +79,9 @@ mod tests {
                 ("sc=invalid-input", "Invalid secondary commander id"),
                 ("pc=0", "Invalid commander id"),
                 ("pc=103&sc=103", "Choose two different commanders"),
-                ("pid=0", "Invalid governor id"),
-                ("pid=-1", "Invalid governor id"),
-                ("pid=invalid-input", "Invalid governor id"),
+                ("pid=0", invalid_governor),
+                ("pid=-1", invalid_governor),
+                ("pid=invalid-input", invalid_governor),
             ] {
                 assert_invalid_query(&router, &format!("{path}?{query}"), error).await;
             }
