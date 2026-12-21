@@ -16,13 +16,13 @@ import {
   ShieldCheck,
   Trophy,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 
 import type React from "react";
 import { use, useCallback, useState } from "react";
 import { PlatformBreadcrumbs } from "@/components/platform-breadcrumbs";
-import { SidebarGovernorHeader } from "@/components/sidebar-governor-header";
 import {
   Sidebar,
   SidebarBody,
@@ -41,6 +41,19 @@ import { hasRole } from "@/lib/(app)/roles";
 import { accountReportLinks, openFieldReportLink } from "@/lib/account-reports-source";
 import type { CurrentUser } from "@/lib/types/current-user";
 import { GovernorContext } from "@/providers/governor-context";
+
+const SidebarGovernorHeader = dynamic(
+  () => import("@/components/sidebar-governor-header").then((mod) => mod.SidebarGovernorHeader),
+  {
+    loading: () => (
+      <SidebarHeader>
+        <span role="status" className="text-sm text-zinc-400">
+          Loading governor…
+        </span>
+      </SidebarHeader>
+    ),
+  }
+);
 
 type PlatformLayoutProps = {
   children: React.ReactNode;
