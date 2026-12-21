@@ -117,14 +117,25 @@ struct ApplicationsResponse {
     applications: Vec<ApplicationSummary>,
 }
 
-/// Builds the status endpoint and the rate-limited submission endpoint.
+#[cfg(test)]
+mod rate_limit_tests;
+
+// Settings reads once on mount and may refresh after a submission conflict.
+const STATUS_BURST: u32 = 12;
+const STATUS_REFILL: Duration = Duration::from_millis(500);
+
+/// Limits status reads separately so refreshing cannot consume a submission slot.
 pub(super) fn routes(mode: RateLimitMode) -> MethodRouter<Arc<AppState>> {
-    let limiter = Arc::new(RateLimiter::new(mode, SUBMISSION_BURST, SUBMISSION_REFILL));
+    let status_limiter = Arc::new(RateLimiter::new(mode, STATUS_BURST, STATUS_REFILL));
+    let status = get(get_open)
+        .route_layer(middleware::from_fn_with_state(status_limiter, rate_limit::enforce));
+
+    let submission_limiter = Arc::new(RateLimiter::new(mode, SUBMISSION_BURST, SUBMISSION_REFILL));
     let submit = post(submit)
         .layer(DefaultBodyLimit::max(MAX_SUBMISSION_BYTES))
-        .layer(middleware::from_fn_with_state(limiter, rate_limit::enforce));
+        .layer(middleware::from_fn_with_state(submission_limiter, rate_limit::enforce));
 
-    get(get_open).merge(submit)
+    status.merge(submit)
 }
 
 /// Lists the authenticated user's open applications.
