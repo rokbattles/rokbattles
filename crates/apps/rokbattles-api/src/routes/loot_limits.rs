@@ -105,23 +105,18 @@ mod rate_limit_tests {
     async fn loot_categories_share_a_budget_and_local_mode_bypasses_it() {
         let cloudflare = app(RateLimitMode::Cloudflare).await;
         let local = app(RateLimitMode::Local).await;
-        let paths = [
-            "/v1/global/loot-explorer/barbarians?kind=invalid",
-            "/v1/global/loot-explorer/baulurs?kind=invalid",
-        ];
+        let barbarians = "/v1/global/loot-explorer/barbarians?kind=invalid";
+        let baulurs = "/v1/global/loot-explorer/baulurs?kind=invalid";
+        let path = |i| if i % 2 == 0 { barbarians } else { baulurs };
 
-        for response in
-            join_all((0..LOOT_BURST * 2).map(|i| request(&local, paths[i as usize % 2], None)))
-                .await
+        for response in join_all((0..LOOT_BURST * 2).map(|i| request(&local, path(i), None))).await
         {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
 
-        let responses = join_all(
-            (0..LOOT_BURST * 2)
-                .map(|i| request(&cloudflare, paths[i as usize % 2], Some("192.0.2.1"))),
-        )
-        .await;
+        let responses =
+            join_all((0..LOOT_BURST * 2).map(|i| request(&cloudflare, path(i), Some("192.0.2.1"))))
+                .await;
         assert!(responses.iter().all(|response| matches!(
             response.status(),
             StatusCode::BAD_REQUEST | StatusCode::TOO_MANY_REQUESTS
@@ -133,7 +128,7 @@ mod rate_limit_tests {
         assert_eq!(rejected.headers()[header::CACHE_CONTROL], "no-store");
         assert!(rejected.headers().contains_key(header::RETRY_AFTER));
         assert_eq!(
-            request(&cloudflare, paths[0], Some("192.0.2.2")).await.status(),
+            request(&cloudflare, barbarians, Some("192.0.2.2")).await.status(),
             StatusCode::BAD_REQUEST
         );
     }
