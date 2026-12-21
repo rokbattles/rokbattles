@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use self::{
     aggregate::aggregate_resources,
     query::parse_resources_request,
-    store::fetch_resources_mails,
+    store::stream_resources_mails,
     types::{ResourcesRange, ResourcesResponse},
 };
 use crate::{
@@ -40,9 +40,9 @@ pub async fn get(
 
     let mail_receiver = format!("player_{governor_id}");
     let time_match = request.range.build_mail_time_match();
-    let mails = fetch_resources_mails(&state, &mail_receiver, &time_match).await?;
+    let mails = stream_resources_mails(&state, &mail_receiver, &time_match).await?;
 
-    let aggregated = aggregate_resources(mails, &request.range);
+    let aggregated = aggregate_resources(mails, &request.range).await?;
     let response = ResourcesResponse {
         range: ResourcesRange { start: request.range.start, end: request.range.end },
         total_reports: aggregated.total_reports,

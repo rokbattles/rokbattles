@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use mongodb::{
+    Cursor,
     bson::{Bson, Document, doc},
     options::FindOptions,
 };
 use serde::Deserialize;
 
-use crate::{
-    error::ApiError, routes::governor::store_utils::fetch_collection_documents, state::AppState,
-};
+use crate::{error::ApiError, state::AppState};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct MailMetadataDocument {
@@ -36,11 +35,11 @@ pub(crate) struct RssMailDocument {
     pub rss: Option<RssSectionDocument>,
 }
 
-pub(crate) async fn fetch_resources_mails(
+pub(crate) async fn stream_resources_mails(
     state: &Arc<AppState>,
     mail_receiver: &str,
     time_match: &Document,
-) -> Result<Vec<RssMailDocument>, ApiError> {
+) -> Result<Cursor<RssMailDocument>, ApiError> {
     let options = FindOptions::builder()
         .projection(doc! {
             "_id": 0,
@@ -59,5 +58,12 @@ pub(crate) async fn fetch_resources_mails(
         ]
     };
 
-    fetch_collection_documents(state.reports_store.rss_collection(), filter, options).await
+    state
+        .reports_store
+        .rss_collection()
+        .clone_with_type::<RssMailDocument>()
+        .find(filter)
+        .with_options(options)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))
 }
