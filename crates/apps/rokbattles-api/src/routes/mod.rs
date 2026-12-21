@@ -41,7 +41,7 @@ fn v2_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
 fn v1_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
     Router::new()
         .nest("/game", game::router())
-        .nest("/governor", governor::router())
+        .nest("/governor", governor::router(rate_limit_mode))
         .nest("/auth", auth::router(rate_limit_mode).merge(crate::oidc::router(rate_limit_mode)))
         .nest("/admin", admin::router())
         .nest("/me", me::router(rate_limit_mode))
