@@ -16,6 +16,7 @@ mod governor;
 mod health;
 mod kdmt;
 mod loot_explorer;
+mod loot_limits;
 mod me;
 mod overlays;
 mod pk;
@@ -59,7 +60,7 @@ fn v1_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
         )
         .route("/governor/{governor_id}/overlay/rotate", post(overlays::rotate))
         .route("/pk/battle-reports", post(pk::battle_reports))
-        .nest("/global/loot-explorer", loot_explorer::router(rate_limit_mode))
+        .nest("/global/loot-explorer", loot_limits::router(rate_limit_mode))
         .route("/report/battle/{id}", get(reports::battle::get_by_id))
         .route("/report/duelbattle2/{id}", get(reports::duelbattle2::get_by_id))
         .route("/reports/battle", get(reports::battle::get))
