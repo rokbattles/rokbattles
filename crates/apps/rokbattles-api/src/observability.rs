@@ -86,7 +86,10 @@ mod tests {
 
     impl Write for LogBuffer {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().expect("log buffer").write(bytes)
+            self.0
+                .lock()
+                .map_err(|_error| io::Error::other("log buffer lock poisoned"))?
+                .write(bytes)
         }
 
         fn flush(&mut self) -> io::Result<()> {
