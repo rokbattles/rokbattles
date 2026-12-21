@@ -1,13 +1,16 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Query, State},
     http::StatusCode,
+    middleware,
     response::IntoResponse,
+    routing::get,
 };
 use futures::{TryStream, TryStreamExt};
 use mongodb::{
@@ -19,7 +22,23 @@ use rokbattles_bson::{bson_to_f64, bson_to_i64};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::{db::ReportsStore, error::ApiError, state::AppState};
+use crate::{
+    db::ReportsStore,
+    error::ApiError,
+    rate_limit::{self, RateLimitMode, RateLimiter},
+    state::AppState,
+};
+
+pub(super) fn router(mode: RateLimitMode) -> Router<Arc<AppState>> {
+    let limiter = Arc::new(RateLimiter::new(mode, 2, Duration::from_millis(500)));
+
+    Router::new()
+        .route("/global/combat-lab", get(get_pairing))
+        .route("/global/combat-lab/rankings", get(get_rankings))
+        .route("/global/combat-lab/presoc", get(get_pairing_presoc))
+        .route("/global/combat-lab/rankings/presoc", get(get_rankings_presoc))
+        .route_layer(middleware::from_fn_with_state(limiter, rate_limit::enforce))
+}
 
 const ARMAMENTS_YAML: &str = include_str!("../../../../../datasets/armaments.yaml");
 static ARMAMENT_MAXIMUMS: LazyLock<Option<BTreeMap<i64, f64>>> =
@@ -567,7 +586,97 @@ struct Pairing {
 
 #[cfg(test)]
 mod tests {
+    use axum::{
+        body::Body,
+        http::{Request, header},
+        response::Response,
+    };
+    use tower::ServiceExt;
+
     use super::*;
+    use crate::{
+        build_router,
+        db::{GameLocalizationStore, GameQueryStore, MongoAuthStore, TerritoryPlannerV2Store},
+        state::DiscordOAuthConfig,
+    };
+
+    // Invalid pairing/ranking queries reach validation without accessing MongoDB.
+    const INVALID_REQUESTS: [&str; 4] = [
+        "/v2/global/combat-lab",
+        "/v2/global/combat-lab/presoc",
+        "/v2/global/combat-lab/rankings?sort=invalid",
+        "/v2/global/combat-lab/rankings/presoc?sort=invalid",
+    ];
+
+    async fn test_router(mode: RateLimitMode) -> Router {
+        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1")
+            .await
+            .expect("construct client without connecting");
+        let database = client.database("unused");
+        let state = Arc::new(AppState::new(
+            Arc::new(MongoAuthStore::new(database.clone())),
+            GameQueryStore::new(database.clone()),
+            GameLocalizationStore::new(database.clone()),
+            ReportsStore::new(database.clone()),
+            TerritoryPlannerV2Store::new(database),
+            DiscordOAuthConfig {
+                client_id: String::new(),
+                client_secret: String::new(),
+                redirect_uri: String::new(),
+            },
+            None,
+        ));
+
+        build_router(state, mode)
+    }
+
+    async fn request(app: &Router, uri: &str, ip: Option<&str>) -> Response {
+        let mut request = Request::builder().uri(uri);
+        if let Some(ip) = ip {
+            request = request.header("cf-connecting-ip", ip);
+        }
+
+        app.clone().oneshot(request.body(Body::empty()).expect("request")).await.expect("response")
+    }
+
+    #[tokio::test]
+    async fn combat_lab_routes_share_a_two_request_client_budget() {
+        let app = test_router(RateLimitMode::Cloudflare).await;
+
+        for uri in INVALID_REQUESTS {
+            assert_eq!(request(&app, uri, None).await.status(), StatusCode::FORBIDDEN);
+        }
+
+        let ip = Some("192.0.2.1");
+        for uri in &INVALID_REQUESTS[..2] {
+            assert_eq!(request(&app, uri, ip).await.status(), StatusCode::BAD_REQUEST);
+        }
+
+        for uri in &INVALID_REQUESTS[2..] {
+            let response = request(&app, uri, ip).await;
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+
+        assert_eq!(
+            request(&app, INVALID_REQUESTS[2], Some("192.0.2.2")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(request(&app, "/health", None).await.status(), StatusCode::OK);
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(request(&app, INVALID_REQUESTS[3], ip).await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn combat_lab_local_mode_leaves_routes_unlimited() {
+        let app = test_router(RateLimitMode::Local).await;
+
+        for uri in INVALID_REQUESTS {
+            assert_eq!(request(&app, uri, None).await.status(), StatusCode::BAD_REQUEST);
+        }
+    }
 
     fn compact_drastc(confidence: f64) -> Bson {
         let category = Bson::Array(vec![1.0.into(), 2.0.into(), 3.0.into(), 4.0.into()]);
