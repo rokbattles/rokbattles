@@ -29,16 +29,13 @@ pub fn router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
         .route("/health", get(health::get))
         .route("/.well-known/openid-configuration", get(crate::oidc::discovery))
         .nest("/v1", v1_router(rate_limit_mode))
-        .nest("/v2", v2_router())
+        .nest("/v2", v2_router(rate_limit_mode))
 }
 
-fn v2_router() -> Router<Arc<AppState>> {
+fn v2_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
     Router::new()
         .nest("/global/territory-planner", territory_planner_v2::router())
-        .route("/global/combat-lab", get(combat_lab::get_pairing))
-        .route("/global/combat-lab/rankings", get(combat_lab::get_rankings))
-        .route("/global/combat-lab/presoc", get(combat_lab::get_pairing_presoc))
-        .route("/global/combat-lab/rankings/presoc", get(combat_lab::get_rankings_presoc))
+        .merge(combat_lab::router(rate_limit_mode))
 }
 
 fn v1_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
