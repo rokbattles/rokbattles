@@ -1,11 +1,11 @@
 "use client";
 
 import { LoaderCircle, Map as MapIcon, Swords, Users } from "lucide-react";
-import { useRef, useState } from "react";
+import { lazy, useRef, useState } from "react";
 import { Heading } from "@/components/ui/heading";
 import type { ReportFilters } from "@/lib/reports-query";
 import { BattleRoleEditor, BattleTypeEditor, GovernorFilter } from "./battle-filters";
-import { CommanderEditor, CommanderSelection } from "./commander-filter";
+import { CommanderSelection } from "./commander-filter";
 import {
   battleRoleChips,
   battleTypeLabel,
@@ -13,6 +13,14 @@ import {
   commanderSlots,
 } from "./filter-options";
 import { FilterPopover } from "./filter-popover";
+
+const loadCommanderEditor = () => import("./commander-editor");
+const CommanderEditor = lazy(loadCommanderEditor);
+
+function preloadCommanderEditor() {
+  // Start on intent, not on initial render. The lazy boundary handles the actual load.
+  void loadCommanderEditor().catch(() => undefined);
+}
 
 type ReportsFilterBarProps = {
   title: string;
@@ -113,6 +121,7 @@ export default function ReportsFilterBar({
           filters={filters}
           apply={apply}
           editor={CommanderEditor}
+          preloadEditor={preloadCommanderEditor}
         />
       </div>
       <div className="flex h-9 items-center gap-4 text-sm text-zinc-400">
