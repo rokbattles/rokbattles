@@ -58,3 +58,6 @@ services:
 networks:
   rokbattles:
     driver: bridge
+
+volumes:
+  mongo-data:
