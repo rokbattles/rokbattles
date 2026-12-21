@@ -155,16 +155,17 @@ fn parse_levels(params: &FxHashMap<String, String>, key: &str) -> Result<Vec<i32
         return Ok(Vec::new());
     };
 
-    let mut levels = Vec::new();
-    for value in raw.split(',').map(str::trim).filter(|value| !value.is_empty()) {
-        let level = value
-            .parse::<i32>()
-            .map_err(|_error| ApiError::bad_request(format!("Invalid {key}")))?;
-        if !levels.contains(&level) {
-            levels.push(level);
-        }
-    }
+    // Sort and deduplicate once rather than scanning the previous levels for every value.
+    let mut levels = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value.parse::<i32>().map_err(|_error| ApiError::bad_request(format!("Invalid {key}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     levels.sort_unstable();
+    levels.dedup();
 
     Ok(levels)
 }
@@ -216,6 +217,33 @@ mod tests {
         let request = parse_barbarian_loot_request(&params).expect("request");
 
         assert_eq!(request.levels, vec![1, 41]);
+    }
+
+    #[test]
+    fn levels_are_sorted_and_deduplicated_even_for_large_input() {
+        let mut raw = (1..=2000).rev().map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+        raw.push_str(", 2000, , 1");
+
+        let params = FxHashMap::from_iter([("level".to_string(), raw)]);
+        assert_eq!(parse_levels(&params, "level").expect("levels"), (1..=2000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn malformed_levels_return_the_existing_bad_request() {
+        let mut params = date_params();
+        params.insert("level".to_string(), " , 41, invalid ".to_string());
+
+        let error = parse_barbarian_loot_request(&params).expect_err("invalid level");
+        assert!(matches!(error, ApiError::BadRequest(message) if message == "Invalid level"));
+    }
+
+    #[test]
+    fn repeated_fort_level_is_still_a_single_selection() {
+        let mut params = date_params();
+        params.insert("level".to_string(), " 1,1, ,1".to_string());
+
+        let request = parse_fort_loot_request(&params).expect("request");
+        assert_eq!(request.level, Some(1));
     }
 
     #[test]
