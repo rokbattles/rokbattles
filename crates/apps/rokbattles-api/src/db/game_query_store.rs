@@ -1,7 +1,7 @@
 use futures::{FutureExt, TryStreamExt, future::BoxFuture};
 use mongodb::{
     Collection, IndexModel,
-    bson::{Document, doc, from_document},
+    bson::{Bson, Document, doc, from_document},
     options::IndexOptions,
 };
 use serde::Deserialize;
@@ -131,14 +131,17 @@ impl GameQueryRepository for GameQueryStore {
         async move {
             let mut filter = doc! { "version": version, "sheet": sheet };
             filter.extend(predicates);
-            let cursor = self
+            let mut cursor = self
                 .rows
                 .find(filter)
                 .projection(doc! { "_id": 0, "data": 1 })
                 .sort(doc! { "ordinal": 1 })
                 .await?;
-            let documents: Vec<Document> = cursor.try_collect().await?;
-            documents.into_iter().map(map_row).collect()
+            let mut rows = Vec::new();
+            while let Some(row) = cursor.try_next().await? {
+                rows.push(map_row(row)?);
+            }
+            Ok(rows)
         }
         .boxed()
     }
@@ -149,18 +152,15 @@ fn map_sheet(document: Document) -> Result<GameQuerySheet, GameQueryStoreError> 
 }
 
 fn map_row(mut document: Document) -> Result<Document, GameQueryStoreError> {
-    document
-        .remove("data")
-        .ok_or_else(|| GameQueryStoreError::InvalidDocument("data is required".to_string()))?
-        .as_document()
-        .cloned()
-        .ok_or_else(|| GameQueryStoreError::InvalidDocument("data must be a document".to_string()))
+    match document.remove("data") {
+        Some(Bson::Document(data)) => Ok(data),
+        Some(_) => Err(GameQueryStoreError::InvalidDocument("data must be a document".to_string())),
+        None => Err(GameQueryStoreError::InvalidDocument("data is required".to_string())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use mongodb::bson::Bson;
-
     use super::*;
 
     #[test]
@@ -176,6 +176,19 @@ mod tests {
         .expect("metadata should be valid");
 
         assert_eq!(sheet.columns[1].name, "Key");
+    }
+
+    #[test]
+    fn map_row_distinguishes_missing_and_malformed_data() {
+        for (row, expected) in [
+            (doc! {}, "data is required"),
+            (doc! { "data": null }, "data must be a document"),
+            (doc! { "data": 1 }, "data must be a document"),
+        ] {
+            assert!(
+                matches!(map_row(row), Err(GameQueryStoreError::InvalidDocument(message)) if message == expected)
+            );
+        }
     }
 
     #[test]
