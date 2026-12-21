@@ -24,14 +24,13 @@ sha2.workspace = true
 ring.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 yaml_serde.workspace = true
 
 [dev-dependencies]
 tower = { workspace = true, features = ["util"] }
-tokio = { workspace = true, features = ["sync", "time"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 mimalloc = { workspace = true, features = ["secure"] }

@@ -4,7 +4,12 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::{future::IntoFuture, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    future::IntoFuture,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use mongodb::options::ClientOptions;
 use rokbattles_api::{
@@ -18,7 +23,11 @@ use rokbattles_api::{
     state::{AppState, DiscordOAuthConfig},
     turnstile::Turnstile,
 };
-use tracing::{debug, error, info};
+use tokio::{net::TcpListener, sync::oneshot};
+use tracing::{debug, error, info, warn};
+
+// Leave headroom within Docker's default 10 second Linux stop timeout.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,6 +44,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    let shutdown = shutdown_signal()?;
+    tokio::pin!(shutdown);
+    let (listener, app) = tokio::select! {
+        biased;
+        result = &mut shutdown => {
+            result?;
+            info!("API shutdown during startup");
+            return Ok(());
+        }
+        result = initialize(config) => result?,
+    };
+    info!(
+        bind_addr = %listener.local_addr()?,
+        duration_ms = elapsed_ms(started),
+        "rokbattles-api ready"
+    );
+
+    let (stop, stopped) = oneshot::channel();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _received = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => return Ok(result?),
+        result = shutdown => result?,
+    }
+    info!("API shutdown requested, draining requests");
+    let _sent = stop.send(());
+    match tokio::time::timeout(DRAIN_TIMEOUT, server).await {
+        Ok(result) => {
+            result?;
+            info!("API shutdown complete");
+        }
+        Err(_) => warn!("API shutdown deadline reached, dropping remaining requests"),
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
+}
+
+async fn initialize(
+    config: Config,
+) -> Result<(TcpListener, axum::Router), Box<dyn std::error::Error>> {
     let client_options =
         startup_stage("mongo_client_options", ClientOptions::parse(&config.mongo_uri)).await?;
     let database_name = client_options.default_database.clone().ok_or_else(|| {
@@ -106,14 +178,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener =
         startup_stage("listener_bind", tokio::net::TcpListener::bind(&config.bind_addr)).await?;
-    info!(
-        bind_addr = %config.bind_addr,
-        duration_ms = elapsed_ms(started),
-        "rokbattles-api ready"
-    );
-    axum::serve(listener, app).await?;
-
-    Ok(())
+    Ok((listener, app))
 }
 
 /// Identify slow or failed startup steps without serializing their data or errors.
