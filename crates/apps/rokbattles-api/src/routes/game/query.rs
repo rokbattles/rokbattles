@@ -153,7 +153,8 @@ fn build_predicates(fields: &[Field]) -> Document {
         .map(|field| {
             let path = format!("data.{}", field.field);
             let predicate = match field.op {
-                Operator::Eq => doc! { path: field.value.clone() },
+                // Use an explicit operator so a document-valued operand remains literal data.
+                Operator::Eq => doc! { path: { "$eq": field.value.clone() } },
                 Operator::Ne => doc! { path: { "$ne": field.value.clone() } },
             };
             Bson::Document(predicate)
@@ -311,6 +312,35 @@ mod tests {
         assert_eq!(
             *repository.predicates.lock().expect("mutex should not be poisoned"),
             Some(doc! { "$and": [{ "data.ID": { "$ne": 2_i32 } }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn query_treats_equality_operands_as_literal_values() {
+        let repository = MockRepository::with_sheet();
+        let input: PostInput = serde_json::from_value(serde_json::json!({
+            "key": "alliance_armory_const",
+            "fields": [
+                {"field": "ID", "op": "eq", "value": 1},
+                {"field": "Key", "op": "eq", "value": "DONATE_SCORE_1"},
+                {"field": "Key", "op": "eq", "value": {"category": "score"}},
+                {"field": "Key", "op": "eq", "value": ["score", "donation"]}
+            ]
+        }))
+        .expect("request input should deserialize");
+
+        let request = parse_post_request(input).expect("equality request should be valid");
+        let rows = query(&repository, request).await.expect("query should succeed");
+
+        assert_eq!(rows, repository.rows);
+        assert_eq!(
+            *repository.predicates.lock().expect("mutex should not be poisoned"),
+            Some(doc! { "$and": [
+                { "data.ID": { "$eq": 1_i64 } },
+                { "data.Key": { "$eq": "DONATE_SCORE_1" } },
+                { "data.Key": { "$eq": { "category": "score" } } },
+                { "data.Key": { "$eq": ["score", "donation"] } },
+            ] })
         );
     }
 
