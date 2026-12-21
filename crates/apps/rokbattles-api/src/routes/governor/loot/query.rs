@@ -161,7 +161,9 @@ fn parse_levels(params: &FxHashMap<String, String>, key: &str) -> Result<Vec<i32
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| {
-            value.parse::<i32>().map_err(|_| ApiError::bad_request(format!("Invalid {key}")))
+            value
+                .parse::<i32>()
+                .map_err(|_error| ApiError::bad_request(format!("Invalid {key}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     levels.sort_unstable();
