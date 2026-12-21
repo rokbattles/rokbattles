@@ -176,10 +176,11 @@ mod tests {
             .finish();
 
         let result = async {
-            let value = startup_stage("successful_fixture", ready(Ok("private-value"))).await?;
+            let value =
+                startup_stage("successful_fixture", ready(Ok::<_, &str>("private-value"))).await?;
             assert_eq!(value, "private-value");
             startup_stage("failed_fixture", ready(Err::<(), _>("private-error"))).await?;
-            startup_stage("unreached_fixture", ready(Ok(()))).await
+            startup_stage("unreached_fixture", ready(Ok::<_, &str>(()))).await
         }
         .with_subscriber(subscriber)
         .await;
