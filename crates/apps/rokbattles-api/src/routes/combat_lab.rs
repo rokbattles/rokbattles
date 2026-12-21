@@ -620,10 +620,7 @@ mod tests {
             request = request.header("cf-connecting-ip", ip);
         }
 
-        app.clone()
-            .oneshot(request.body(Body::empty()).expect("request"))
-            .await
-            .expect("response")
+        app.clone().oneshot(request.body(Body::empty()).expect("request")).await.expect("response")
     }
 
     #[tokio::test]
