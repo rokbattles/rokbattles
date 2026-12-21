@@ -120,19 +120,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn startup_stage<T, E>(
     stage: &'static str,
     operation: impl IntoFuture<Output = Result<T, E>>,
-) -> Result<T, E> {
+) -> Result<T, String> {
     debug!(stage, "API startup stage started");
     let started = Instant::now();
     let result = operation.await;
     let duration_ms = elapsed_ms(started);
 
-    if result.is_ok() {
-        debug!(stage, duration_ms, "API startup stage completed");
-    } else {
-        error!(stage, duration_ms, "API startup stage failed");
+    match result {
+        Ok(value) => {
+            debug!(stage, duration_ms, "API startup stage completed");
+            Ok(value)
+        }
+        Err(_error) => {
+            error!(stage, duration_ms, "API startup stage failed");
+            // Rust prints main's error with Debug. Driver errors can contain
+            // connection details or duplicate key values from an index build.
+            Err(format!("API startup failed during {stage}"))
+        }
     }
-
-    result
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
@@ -165,7 +170,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_stage_preserves_results_and_logs_only_safe_metadata() {
+    async fn startup_stage_redacts_both_logs_and_the_returned_error() {
         let buffer = LogBuffer::default();
         let writer = buffer.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -184,7 +189,7 @@ mod tests {
         }
         .with_subscriber(subscriber)
         .await;
-        assert_eq!(result, Err("private-error"));
+        assert_eq!(result, Err("API startup failed during failed_fixture".to_string()));
 
         let output = buffer.0.lock().expect("log buffer");
         let logs = std::str::from_utf8(&output).expect("UTF-8 logs");
