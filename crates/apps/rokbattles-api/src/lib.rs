@@ -7,6 +7,7 @@ pub mod db;
 pub mod error;
 pub mod oidc;
 pub mod rate_limit;
+mod request_error;
 pub mod routes;
 pub mod state;
 pub(crate) mod time_utils;

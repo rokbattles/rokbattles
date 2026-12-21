@@ -20,23 +20,19 @@ type ProgramApplicationOptions = {
   onConflict: () => Promise<void>;
 };
 
-function submissionError(error: unknown, program: ProgramDefinition): SubmissionError {
-  const status = error instanceof ProgramApplicationRequestError ? error.status : null;
+function submissionError(error: unknown): SubmissionError {
+  const requestError = error instanceof ProgramApplicationRequestError ? error : null;
+  const status = requestError?.status;
+
+  if (requestError?.problem) {
+    return { message: requestError.problem.message, requiresSignIn: false };
+  }
+
   let message: string;
 
   switch (status) {
-    case 400:
-    case 422:
-      message = program.validationError;
-      break;
     case 401:
       message = "Your session has ended. Sign in again before submitting.";
-      break;
-    case 403:
-      message = "Verification failed or is unavailable. Please retry verification.";
-      break;
-    case 409:
-      message = "You already have an open application or active access for this program.";
       break;
     case 429:
       message = "Too many attempts. Please wait a minute before trying again.";
@@ -73,11 +69,6 @@ export function useProgramApplication({
 
     const answer = String(new FormData(event.currentTarget).get("answer") ?? "").trim();
 
-    if (!answer) {
-      setError({ message: "Please answer the question before submitting.", requiresSignIn: false });
-      return;
-    }
-
     submitting.current = true;
     setPending(true);
     setError(null);
@@ -88,12 +79,16 @@ export function useProgramApplication({
       onSubmitted(application);
       router.refresh();
     } catch (error) {
-      if (error instanceof ProgramApplicationRequestError && error.status === 409) {
+      if (
+        error instanceof ProgramApplicationRequestError &&
+        (error.problem?.code === "open-application-exists" ||
+          error.problem?.code === "program-already-active")
+      ) {
         await onConflict();
         router.refresh();
       }
 
-      setError(submissionError(error, program));
+      setError(submissionError(error));
     } finally {
       // Tokens are single-use. Remount the widget before another attempt.
       setToken("");

@@ -17,8 +17,6 @@ export const PROGRAMS: readonly ProgramDefinition[] = [
     input: "url",
     maxLength: 2048,
     placeholder: "https://www.youtube.com/@yourchannel",
-    validationError:
-      "Enter a valid HTTPS YouTube channel URL, such as https://www.youtube.com/@yourchannel.",
   },
   {
     id: "developer_program",
@@ -30,7 +28,6 @@ export const PROGRAMS: readonly ProgramDefinition[] = [
     maxLength: 5000,
     helpText:
       "Describe what you plan to build or how you would integrate ROK Battles. Up to 5,000 characters.",
-    validationError: "Describe your plans in 5,000 characters or fewer.",
   },
 ];
 
@@ -39,8 +36,39 @@ export function getProgramLabel(program: Program): string {
 }
 
 export class ProgramApplicationRequestError extends Error {
-  constructor(public status: number) {
+  constructor(
+    public status: number,
+    public problem?: { code: string; message: string }
+  ) {
     super("Program application request failed");
+  }
+
+  static async fromSubmission(response: Response): Promise<ProgramApplicationRequestError> {
+    if (
+      [400, 403, 409, 413, 415, 422].includes(response.status) &&
+      response.headers.get("content-type")?.split(";")[0].trim() === "application/json"
+    ) {
+      const problem: unknown = await response.json().catch(() => null);
+
+      if (
+        problem &&
+        typeof problem === "object" &&
+        "code" in problem &&
+        typeof problem.code === "string" &&
+        /^[a-z][a-z0-9-]{0,63}$/.test(problem.code) &&
+        "message" in problem &&
+        typeof problem.message === "string" &&
+        problem.message.trim() &&
+        problem.message.length <= 500
+      ) {
+        return new ProgramApplicationRequestError(response.status, {
+          code: problem.code,
+          message: problem.message,
+        });
+      }
+    }
+
+    return new ProgramApplicationRequestError(response.status);
   }
 }
 
@@ -73,7 +101,7 @@ export async function submitProgramApplication(
   });
 
   if (!response.ok) {
-    throw new ProgramApplicationRequestError(response.status);
+    throw await ProgramApplicationRequestError.fromSubmission(response);
   }
 
   const payload = (await response.json()) as ProgramApplicationsResponse;
