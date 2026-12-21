@@ -85,10 +85,7 @@ mod tests {
             builder = builder.header("cf-connecting-ip", ip);
         }
 
-        app.clone()
-            .oneshot(builder.body(Body::empty()).expect("request"))
-            .await
-            .expect("response")
+        app.clone().oneshot(builder.body(Body::empty()).expect("request")).await.expect("response")
     }
 
     #[tokio::test]
@@ -141,12 +138,9 @@ mod tests {
         let cloudflare = limiter_router(RateLimitMode::Cloudflare);
         let local = limiter_router(RateLimitMode::Local);
 
-        for path in [
-            "/reports/battle",
-            "/reports/duelbattle2",
-            "/report/battle/1",
-            "/report/duelbattle2/2",
-        ] {
+        for path in
+            ["/reports/battle", "/reports/duelbattle2", "/report/battle/1", "/report/duelbattle2/2"]
+        {
             assert_eq!(request(&cloudflare, path, None).await.status(), StatusCode::FORBIDDEN);
 
             for _ in 0..10 {
