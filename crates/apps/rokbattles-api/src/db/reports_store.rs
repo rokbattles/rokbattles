@@ -743,6 +743,17 @@ impl ReportsStore {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn index_group_preserves_success_and_driver_error_details_for_its_caller() {
+        ensure_group("first", async { Ok(()) }).await.expect("successful group");
+
+        let failure = mongodb::error::Error::custom("fixture");
+        let error = ensure_group("second", async { Err(failure) })
+            .await
+            .expect_err("a failed group must prevent readiness");
+        assert_eq!(error.get_custom::<&str>(), Some(&"fixture"));
+    }
+
     #[test]
     fn test_report_filter_excludes_only_the_test_client_or_server_one_custom_ark() {
         assert_eq!(
