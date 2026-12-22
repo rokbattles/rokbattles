@@ -3,6 +3,8 @@
 //! World coordinates increase east and north. Pointer input and annotation sizes
 //! use CSS pixels; device pixel ratio affects tile resolution and the canvas only.
 
+use std::ops::Range;
+
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
@@ -473,26 +475,34 @@ impl Scene {
     ///
     /// Resolution follows projected map width and device pixel ratio, then drops
     /// if the visible tiles and their ancestors would exceed 64 cache entries.
-    #[expect(clippy::cast_sign_loss, reason = "Negative log2 values saturate to level zero")]
     pub fn level(&self) -> u32 {
-        let span = self.config.bounds[2] - self.config.bounds[0];
-        let mut level = ((span * self.scale * self.dpr / 512.0).log2().ceil() as u32).min(4);
-        // Keep visible ancestors resident as fallbacks while sharper tiles are fetched.
-        // Leave headroom beneath the GPU cache limit for tiles from the previous view.
-        while level > 0 && (0..=level).map(|l| self.visible_tiles(l).len()).sum::<usize>() > 64 {
-            level -= 1
-        }
-        level
+        self.tile_budget().0
     }
 
-    /// Returns viewport tiles in row order for a supported level (`0..=4`).
-    ///
-    /// Callers must supply a supported level; this method does not validate it.
+    // Count visible ancestors without building tile lists on every camera status read.
+    #[expect(clippy::cast_sign_loss, reason = "Negative log2 values saturate to level zero")]
+    fn tile_budget(&self) -> (u32, usize) {
+        let span = self.config.bounds[2] - self.config.bounds[0];
+        let target = ((span * self.scale * self.dpr / 512.0).log2().ceil() as u32).min(4);
+        // Level zero always covers the entire map. Leave headroom in the cache
+        // for the previous view and stop before the first level that won't fit.
+        let mut count = 1;
+        for level in 1..=target {
+            let [columns, rows] = self.tile_ranges(level);
+            let next = count + columns.len() * rows.len();
+            if next > 64 {
+                return (level - 1, count);
+            }
+            count = next;
+        }
+        (target, count)
+    }
+
     #[expect(
         clippy::cast_sign_loss,
         reason = "Tile coordinates are clamped to zero before conversion"
     )]
-    pub fn visible_tiles(&self, level: u32) -> Vec<Tile> {
+    fn tile_ranges(&self, level: u32) -> [Range<u32>; 2] {
         let [x0, y0, x1, y1] = self.config.bounds;
         let n = 1u32 << level;
         let a = self.screen_to_world(0.0, 0.0);
@@ -502,7 +512,19 @@ impl Scene {
         // Tile rows run southward from the north edge of the map.
         let miny = (((y1 - a[1]) / (y1 - y0) * n as f32).floor().max(0.0) as u32).min(n - 1);
         let maxy = (((y1 - b[1]) / (y1 - y0) * n as f32).floor().max(0.0) as u32).min(n - 1);
-        (miny..=maxy).flat_map(|y| (minx..=maxx).map(move |x| Tile { level, x, y })).collect()
+        [minx..maxx + 1, miny..maxy + 1]
+    }
+
+    fn tiles_at(&self, level: u32) -> impl Iterator<Item = Tile> {
+        let [columns, rows] = self.tile_ranges(level);
+        rows.flat_map(move |y| columns.clone().map(move |x| Tile { level, x, y }))
+    }
+
+    /// Returns viewport tiles in row order for a supported level (`0..=4`).
+    ///
+    /// Callers must supply a supported level; this method does not validate it.
+    pub fn visible_tiles(&self, level: u32) -> Vec<Tile> {
+        self.tiles_at(level).collect()
     }
 
     /// Lists visible tiles from coarse to fine, including fallback levels.
@@ -512,7 +534,12 @@ impl Scene {
         if self.config.image_size == 0 {
             return Vec::new();
         }
-        (0..=self.level()).flat_map(|l| self.visible_tiles(l)).collect()
+        let (level, count) = self.tile_budget();
+        let mut tiles = Vec::with_capacity(count);
+        for current in 0..=level {
+            tiles.extend(self.tiles_at(current));
+        }
+        tiles
     }
 
     fn allocate(&mut self) -> Result<u32, String> {
@@ -903,6 +930,32 @@ mod tests {
         let doc = s.export()?;
         s.import(&doc)?;
         assert!(s.export()?.contains("circle"));
+        Ok(())
+    }
+
+    #[test]
+    fn tile_budget_includes_ancestors_and_accepts_exactly_64()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut s = scene()?;
+        // At 8 pixels per world unit each level-4 tile spans 360 pixels.
+        // Show columns 0..=4 and rows 1..=8, with both edges inside tiles.
+        s.resize(1440.0, 2520.0, 1.0);
+        s.scale = 8.0;
+        s.center = [112.5, 495.0];
+        let tiles = s.needed_tiles();
+        assert_eq!(s.level(), 4);
+        assert_eq!(tiles.len(), 64);
+        assert_eq!(tiles.first(), Some(&Tile { level: 0, x: 0, y: 0 }));
+        assert_eq!(tiles.last(), Some(&Tile { level: 4, x: 4, y: 8 }));
+        assert!(tiles.is_sorted_by_key(|t| (t.level, t.y, t.x)));
+
+        // Columns 0..=2 and rows 1..=14 need 42 tiles plus 23 ancestors.
+        s.resize(720.0, 4680.0, 1.0);
+        s.scale = 8.0;
+        s.center = [67.5, 360.0];
+        assert_eq!(s.visible_tiles(4).len(), 42);
+        assert_eq!(s.level(), 3);
+        assert_eq!(s.needed_tiles().len(), 23);
         Ok(())
     }
 
