@@ -8,7 +8,7 @@ use thiserror::Error;
 
 /// Errors returned by [`crate::run`], retaining the relevant input or output path.
 ///
-/// The binary prints the display message followed by its source error chain.
+/// The display message includes the source when present.
 /// A failure does not imply that no output was written earlier in the run.
 #[derive(Debug, Error)]
 pub enum MailCliError {

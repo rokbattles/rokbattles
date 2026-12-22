@@ -97,12 +97,13 @@ pub enum DecodeError {
         offset: usize,
     },
     /// A key/value table contains a repeated key.
-    #[error("table at offset {offset} contains duplicate key {key:?}")]
+    #[error("table at offset {offset} contains a duplicate key")]
     DuplicateTableKey {
         /// The offset of the table's opening `0x05` tag.
         offset: usize,
         /// The repeated key as it would appear in the JSON object. Numeric keys
-        /// use the text of the normalized JSON number.
+        /// use the text of the normalized JSON number. Display omits this
+        /// input-derived value, but debug output includes it.
         key: String,
     },
 }

@@ -510,10 +510,9 @@ mod tests {
     fn decode_value_rejects_duplicate_table_keys() {
         let input = encode_object(&[("same", vec![TAG_BOOL, 1]), ("same", vec![TAG_BOOL, 0])]);
 
-        assert_eq!(
-            decode_value(&input).expect_err("duplicate should fail"),
-            DecodeError::DuplicateTableKey { offset: 0, key: "same".to_string() }
-        );
+        let error = decode_value(&input).expect_err("duplicate should fail");
+        assert_eq!(error.to_string(), "table at offset 0 contains a duplicate key");
+        assert_eq!(error, DecodeError::DuplicateTableKey { offset: 0, key: "same".to_string() });
     }
 
     #[test]
