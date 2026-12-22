@@ -4,6 +4,7 @@
     # Requires mongod on PATH and pymongo 4 in a Python 3.11+ virtual environment.
     python3 crates/apps/rokbattles-api/benches/loopback.py target/server/rokbattles-api
 
+Append --large-sheet to isolate the 8,192-row query and report peak API RSS.
 Only generated fixtures are used. A temporary standalone mongod and a fresh API
 process are launched on loopback. Times include the HTTP client and scheduling.
 Process CPU includes driver CPU. Mongo read time sums server operation latencies
@@ -11,6 +12,7 @@ per HTTP request. These measurements overlap and cannot be subtracted to infer
 driver/network wait. Compare multiple runs on an otherwise idle host.
 """
 
+import argparse
 import http.client
 import json
 import math
@@ -30,16 +32,6 @@ from pymongo import MongoClient
 HOST = "127.0.0.1"
 WORKERS = 4
 KEYS = [f"K{i}" for i in range(128)]
-ROWS = [{"ID": i, "name": f"item-{i}", "values": list(range(8))} for i in range(512)]
-CASES = [
-    ("/health", {"status": "ok"}, 1000),
-    (
-        "/v1/game/translate?ver=bench&key=" + ",".join(KEYS),
-        dict.fromkeys(KEYS, "test"),
-        100,
-    ),
-    ("/v1/game/query?ver=bench&sheet=items", ROWS, 100),
-]
 
 
 def port():
@@ -62,14 +54,14 @@ def child(args, **kwargs):
                     process.kill()
 
 
-def seed(db):
+def seed(db, rows):
     db.g_rok_game_lc.insert_many(
         [{"version": "bench", "key": k, "values": {"en": "test"}} for k in KEYS]
     )
     sheet = {"version": "bench", "sheet": "items"}
     db.g_rok_game_excel_sheets.insert_one({**sheet, "columns": []})
     db.g_rok_game_excel_rows.insert_many(
-        [{**sheet, "ordinal": i, "data": row} for i, row in enumerate(ROWS)]
+        [{**sheet, "ordinal": i, "data": row} for i, row in enumerate(rows)]
     )
 
 
@@ -126,7 +118,7 @@ def measure(client, api, address, path, expected, count):
             )
 
 
-def run(binary, client, db_port):
+def run(binary, client, db_port, cases):
     api_port = port()
     env = {
         "BIND_ADDR": f"{HOST}:{api_port}",
@@ -151,13 +143,39 @@ def run(binary, client, db_port):
                 time.sleep(0.05)
         else:
             raise TimeoutError("API did not start")
-        for case in CASES:
+        for case in cases:
             measure(client, api, api_port, *case)
+        for line in Path(f"/proc/{api.pid}/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                print("API peak RSS", line.split(":", 1)[1].strip())
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or (Path(__file__).resolve().parents[1] / ".env").exists():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--large-sheet", action="store_true")
+    args = parser.parse_args()
+    if (Path(__file__).resolve().parents[1] / ".env").exists():
         sys.exit("Supply one API binary and use a clean checkout without an API .env")
+    size = 8192 if args.large_sheet else 512
+    rows = [
+        {"ID": i, "name": f"item-{i}", "values": list(range(8))} for i in range(size)
+    ]
+    cases = []
+    if not args.large_sheet:
+        cases.extend(
+            [
+                ("/health", {"status": "ok"}, 1000),
+                (
+                    "/v1/game/translate?ver=bench&key=" + ",".join(KEYS),
+                    dict.fromkeys(KEYS, "test"),
+                    100,
+                ),
+            ]
+        )
+    cases.append(
+        ("/v1/game/query?ver=bench&sheet=items", rows, 5 if args.large_sheet else 100)
+    )
     with tempfile.TemporaryDirectory() as directory:
         db_port = port()
         with (
@@ -178,5 +196,5 @@ if __name__ == "__main__":
             if status["pid"] != mongo.pid:
                 raise RuntimeError("unexpected database process")
             print("MongoDB", status["version"])
-            seed(client.bench)
-            run(sys.argv[1], client, db_port)
+            seed(client.bench, rows)
+            run(args.binary, client, db_port, cases)
