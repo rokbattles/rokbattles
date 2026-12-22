@@ -163,6 +163,18 @@ pub struct Spool {
     commit_lock: Arc<Mutex<()>>,
 }
 
+// Only failed validation establishes that a committed batch is unusable.
+enum ReadFailure {
+    Io(io::Error),
+    Invalid(io::Error),
+}
+
+impl From<io::Error> for ReadFailure {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 impl Spool {
     /// Start a disk writer and return its bounded producer handle.
     ///
@@ -325,6 +337,12 @@ impl Spool {
     /// unsupported format versions, invalid headers, truncated entries, or trailing
     /// bytes. Protobuf entry contents are left to ingress validation.
     pub fn read(path: &Path) -> io::Result<MailBatch> {
+        Self::read_record(path).map_err(|failure| match failure {
+            ReadFailure::Io(error) | ReadFailure::Invalid(error) => error,
+        })
+    }
+
+    fn read_record(path: &Path) -> Result<MailBatch, ReadFailure> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = OpenOptions::new()
             .read(true)
@@ -332,18 +350,39 @@ impl Spool {
             .open(path)?;
         let metadata = file.metadata()?;
         if metadata.len() > (MAX_BATCH + 8192) as u64 {
-            return Err(io::Error::other("spool record too large"));
+            return Err(ReadFailure::Invalid(io::Error::other("spool record too large")));
         }
         if !metadata.is_file() {
-            return Err(io::Error::other("spool entry is not a regular file"));
+            return Err(ReadFailure::Invalid(io::Error::other(
+                "spool entry is not a regular file",
+            )));
         }
 
         let mut bytes = Vec::new();
         file.take((MAX_BATCH + 8193) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_BATCH + 8192 {
-            return Err(io::Error::other("spool record too large"));
+            return Err(ReadFailure::Invalid(io::Error::other("spool record too large")));
         }
-        decode(&bytes)
+        decode(&bytes).map_err(ReadFailure::Invalid)
+    }
+
+    fn read_for_upload(path: &Path) -> Option<MailBatch> {
+        match Self::read_record(path) {
+            Ok(batch) => Some(batch),
+            Err(ReadFailure::Io(error)) => {
+                tracing::warn!(%error, "could not read spool record; will retry next scan");
+                None
+            }
+            Err(ReadFailure::Invalid(error)) => {
+                match fs::remove_file(path) {
+                    Ok(()) => tracing::warn!(%error, "invalid local spool record discarded"),
+                    Err(cleanup) => {
+                        tracing::warn!(%error, %cleanup, "could not remove invalid spool record")
+                    }
+                }
+                None
+            }
+        }
     }
 
     /// Delete only after an acknowledged request, including rejected entries.
@@ -368,8 +407,9 @@ impl Spool {
     /// Upload committed files indefinitely, pausing five seconds between scans.
     ///
     /// The first failed upload or acknowledgement cleanup ends the current scan,
-    /// leaving later files for the next pass. Invalid local records are logged
-    /// and removed. Acknowledged ingress rejections complete delivery and are
+    /// leaving later files for the next pass. Filesystem read errors leave the
+    /// record for retry without blocking later files. Invalid records are removed.
+    /// Acknowledged ingress rejections complete delivery and are
     /// not retried. A batch may contain both accepted and rejected entries.
     ///
     /// This future performs synchronous filesystem work and is intended for the
@@ -381,31 +421,23 @@ impl Spool {
             match self.pending() {
                 Ok(paths) => {
                     for path in paths {
-                        match Self::read(&path) {
-                            Ok(batch) => {
-                                let result = uploader.upload_once(&batch).await;
-                                let rejected = result.as_ref().ok().copied();
-                                match self.finish_upload(&path, result) {
-                                    Ok(true) => {
-                                        tracing::info!(
-                                            entries = batch.entries.len(),
-                                            rejected,
-                                            "relay batch acknowledged"
-                                        );
-                                    }
-                                    Ok(false) => break,
-                                    Err(error) => {
-                                        tracing::warn!(%error, "could not remove acknowledged batch");
-                                        break;
-                                    }
-                                }
+                        let Some(batch) = Self::read_for_upload(&path) else {
+                            continue;
+                        };
+                        let result = uploader.upload_once(&batch).await;
+                        let rejected = result.as_ref().ok().copied();
+                        match self.finish_upload(&path, result) {
+                            Ok(true) => {
+                                tracing::info!(
+                                    entries = batch.entries.len(),
+                                    rejected,
+                                    "relay batch acknowledged"
+                                );
                             }
+                            Ok(false) => break,
                             Err(error) => {
-                                tracing::warn!(%error, "corrupt local spool record discarded");
-                                if let Err(error) = fs::remove_file(&path) {
-                                    tracing::warn!(%error, "could not remove corrupt record");
-                                    break;
-                                }
+                                tracing::warn!(%error, "could not remove acknowledged batch");
+                                break;
                             }
                         }
                     }
@@ -644,6 +676,30 @@ mod tests {
         assert!(spool.finish_upload(first, Ok(1)).expect("discard rejected mail"));
         assert_eq!(spool.pending().expect("pending").len(), 1);
         assert!(!first.exists());
+    }
+
+    #[test]
+    fn upload_scan_retries_open_errors_but_discards_invalid_envelopes() {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("mail.batch");
+        let batch = MailBatch {
+            context: MailContext::default(),
+            entries: vec![Bytes::from_static(b"synthetic mail")],
+        };
+        let bytes = encode(&batch).expect("encode");
+        fs::write(&path, &bytes).expect("write batch");
+
+        // O_NOFOLLOW fails at open even when running as root. Unlink would succeed.
+        let link = directory.path().join("link.batch");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        assert!(Spool::read_for_upload(&link).is_none());
+        assert!(link.is_symlink());
+        fs::rename(&path, &link).expect("replace with regular file");
+        assert_eq!(Spool::read_for_upload(&link).expect("retry").entries, batch.entries);
+
+        fs::write(&path, b"truncated").expect("invalid envelope");
+        assert!(Spool::read_for_upload(&path).is_none());
+        assert!(!path.exists());
     }
 
     #[test]
