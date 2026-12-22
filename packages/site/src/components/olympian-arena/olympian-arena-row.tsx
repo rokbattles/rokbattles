@@ -1,9 +1,8 @@
 "use client";
 
-import ParticipantCell from "@/components/reports/participant-cell";
 import ReportMapCell from "@/components/reports/report-map-cell";
+import { ReportMatchupCells } from "@/components/reports/report-matchup-cells";
 import ReportTimeCell from "@/components/reports/report-time-cell";
-import { Badge } from "@/components/ui/badge";
 import { TableCell, TableRow } from "@/components/ui/table";
 import type { OlympianArenaDuelSummary } from "@/lib/types/duelbattle2";
 
@@ -46,33 +45,13 @@ export default function OlympianArenaRow({
         href={href}
         time={duel.mailTime}
       />
-      <TableCell className="text-right">
-        <ParticipantCell
-          primaryAwakened={duel.entry.sender.primaryCommanderAwakened}
-          primaryId={duel.entry.sender.primaryCommanderId}
-          secondaryAwakened={duel.entry.sender.secondaryCommanderAwakened}
-          secondaryId={duel.entry.sender.secondaryCommanderId}
-        />
-      </TableCell>
-      <TableCell className="w-1/10 text-center tabular-nums">
-        {formatTradePercent(duel.tradePercent)}
-      </TableCell>
-      <TableCell>
-        <ParticipantCell
-          primaryAwakened={duel.entry.opponent.primaryCommanderAwakened}
-          primaryId={duel.entry.opponent.primaryCommanderId}
-          secondaryAwakened={duel.entry.opponent.secondaryCommanderAwakened}
-          secondaryId={duel.entry.opponent.secondaryCommanderId}
-        />
-        {duel.battles > 1 ? (
-          <Badge
-            className="ml-1 align-middle tabular-nums max-sm:px-1 max-sm:py-0 max-sm:text-[11px] max-sm:text-zinc-200"
-            title="Battles"
-          >
-            +{(duel.battles - 1).toLocaleString()}
-          </Badge>
-        ) : null}
-      </TableCell>
+      <ReportMatchupCells
+        sender={duel.entry.sender}
+        opponent={duel.entry.opponent}
+        battles={duel.battles}
+        tradeLabel={formatTradePercent(duel.tradePercent)}
+        showSkins={false}
+      />
       <TableCell className="hidden w-1/8 text-right tabular-nums sm:table-cell">
         {formatKillCount(duel.killCount)}
       </TableCell>
