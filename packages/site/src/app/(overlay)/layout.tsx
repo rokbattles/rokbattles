@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
 import "../(legacy)/globals.css";
 
 // @next-codemod-ignore Cache Components adoption: this segment temporarily allows blocking.
@@ -12,7 +11,7 @@ export const metadata: Metadata = {
   referrer: "no-referrer",
 };
 
-export default function OverlayLayout({ children }: { children: ReactNode }) {
+export default function OverlayLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className="overflow-hidden bg-transparent">
       <body className="overflow-hidden bg-transparent [&_nextjs-portal]:hidden">{children}</body>

@@ -12,9 +12,7 @@ export const instant = false;
 
 export default async function Page({
   params,
-}: {
-  params: Promise<{ overlay: string }>;
-}): Promise<JSX.Element> {
+}: PageProps<"/overlay/[overlay]/test">): Promise<JSX.Element> {
   const { overlay } = await params;
 
   if (!/^ov_[A-Za-z0-9_-]{43}$/.test(overlay)) {

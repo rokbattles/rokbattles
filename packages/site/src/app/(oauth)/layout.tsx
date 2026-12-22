@@ -1,6 +1,5 @@
 import { Inter } from "next/font/google";
 import Image from "next/image";
-import type { ReactNode } from "react";
 import "../(legacy)/globals.css";
 
 // @next-codemod-ignore Cache Components adoption: this segment temporarily allows blocking.
@@ -10,7 +9,7 @@ export const instant = false;
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
-export default function Layout({ children }: { children: ReactNode }) {
+export default function Layout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${inter.variable} bg-zinc-950 font-sans text-white antialiased`}>
       <body>
