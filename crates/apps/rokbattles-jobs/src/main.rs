@@ -6,7 +6,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::{future::Future, io, path::PathBuf, time::Instant};
+use std::{future::Future, io, path::PathBuf, process::ExitCode, time::Instant};
 
 use mongodb::options::ClientOptions;
 use rokbattles_api::db::ReportsStore;
@@ -14,7 +14,17 @@ use rokbattles_jobs::{config::Config, error::JobsError, scheduler::build_schedul
 use tracing::{debug, info};
 
 #[tokio::main]
-async fn main() -> Result<(), JobsError> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("jobs process failed: {}", error.log_summary());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), JobsError> {
     let dotenv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".env");
     // Environment variables can be supplied without a local .env file.
     let _dotenv_result = dotenvy::from_path(&dotenv_path);
@@ -32,10 +42,10 @@ async fn main() -> Result<(), JobsError> {
     let client = mongodb::Client::with_options(client_options)?;
     let db = client.database(&db_name);
     let indexes_started = Instant::now();
-    debug!(database = %db.name(), "ensuring jobs indexes");
+    debug!("ensuring jobs indexes");
     let reports_store = ReportsStore::new(db);
     reports_store.ensure_indexes().await?;
-    info!(database = %db_name, elapsed_ms = indexes_started.elapsed().as_millis(), "jobs indexes ready");
+    info!(elapsed_ms = indexes_started.elapsed().as_millis(), "jobs indexes ready");
 
     let mut scheduler = build_scheduler(reports_store).await?;
     scheduler.start().await?;

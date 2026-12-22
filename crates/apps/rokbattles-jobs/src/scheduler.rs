@@ -182,7 +182,9 @@ async fn run_job<Stats: Debug, Fut: Future<Output = Result<Stats, JobsError>>>(
     info!("job started");
     match task().await {
         Ok(stats) => info!(elapsed_ms = started.elapsed().as_millis(), ?stats, "job completed"),
-        Err(error) => error!(elapsed_ms = started.elapsed().as_millis(), %error, "job failed"),
+        Err(error) => {
+            error!(elapsed_ms = started.elapsed().as_millis(), error = %error.log_summary(), "job failed")
+        }
     }
 }
 
@@ -205,7 +207,7 @@ async fn run_stage(
             Ok(())
         }
         Err(error) => {
-            error!(stage, elapsed_ms = started.elapsed().as_millis(), %error, "job stage failed");
+            error!(stage, elapsed_ms = started.elapsed().as_millis(), error = %error.log_summary(), "job stage failed");
             Err(error)
         }
     }
