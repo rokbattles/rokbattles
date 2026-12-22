@@ -102,13 +102,10 @@ export function findKaruakBoss(key: string | undefined, items: KaruakCeremonyLoo
   );
 }
 
-export function levelOptions(
-  items: Array<{ level: number }>,
-  formatLabel: (level: number) => string
-): LootExplorerOption[] {
+export function levelOptions(items: Array<{ level: number }>): LootExplorerOption[] {
   return Array.from(new Set(items.map((item) => item.level)))
     .sort((left, right) => left - right)
-    .map((level) => ({ value: String(level), label: formatLabel(level) }));
+    .map((level) => ({ value: String(level), label: `Level ${level.toString()}` }));
 }
 
 export function resolveActiveLevels({
