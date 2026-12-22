@@ -93,8 +93,9 @@ impl Reader {
     ///
     /// Returns envelope validation errors, [`Error::UnknownSchema`] for an
     /// unsupported schema, or an error for invalid fields or exceeded schema
-    /// limits. Errors after unmasking leave the input modified; reload the
-    /// original file before retrying.
+    /// limits. If reserving the owned byte or text payload fails, returns
+    /// [`Error::PayloadTooLarge`]. Errors after unmasking leave the input
+    /// modified; reload the original file before retrying.
     pub fn decode(&self, bytes: &mut [u8]) -> Result<Decoded, Error> {
         self.decode_expected(bytes, None)
     }
@@ -121,8 +122,15 @@ impl Reader {
             return Err(Error::SchemaMismatch { expected, actual: envelope.header.schema_id });
         }
         let value = match envelope.header.schema_id {
-            schema::BYTES => Value::Bytes(envelope.payload.to_vec()),
-            schema::TEXT => Value::Text(std::str::from_utf8(envelope.payload)?.to_owned()),
+            schema::BYTES => {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(envelope.payload.len())
+                    .map_err(|_allocation| Error::PayloadTooLarge)?;
+                bytes.extend_from_slice(envelope.payload);
+                Value::Bytes(bytes)
+            }
+            schema::TEXT => Value::Text(copy_text(std::str::from_utf8(envelope.payload)?)?),
             schema::JSON => Value::Json(serde_json::from_slice(envelope.payload)?),
             #[cfg(feature = "schemas")]
             id => crate::schemas::territory::decode(id, envelope.payload)?,
@@ -206,6 +214,13 @@ impl Reader {
         }
         Ok(header)
     }
+}
+
+pub(crate) fn copy_text(text: &str) -> Result<String, Error> {
+    let mut output = String::new();
+    output.try_reserve_exact(text.len()).map_err(|_allocation| Error::PayloadTooLarge)?;
+    output.push_str(text);
+    Ok(output)
 }
 
 fn decode_payload(payload: &mut [u8], header: Header) -> Result<(), Error> {
@@ -378,6 +393,25 @@ mod tests {
         Reader::new(ReadLimits { max_payload_len: 10 })
             .decode(&mut file.clone())
             .expect("exact limit");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn owned_payloads_survive_input_reuse_at_the_exact_limit() {
+        for text in ["", "a\0🏰"] {
+            let reader = Reader::new(ReadLimits {
+                max_payload_len: u32::try_from(text.len()).expect("length"),
+            });
+            for (schema_id, expected) in [
+                (schema::BYTES, Value::Bytes(text.as_bytes().to_vec())),
+                (schema::TEXT, Value::Text(text.to_owned())),
+            ] {
+                let mut file = write_envelope(schema_id, text.as_bytes(), 42).expect("write");
+                let decoded = reader.decode(&mut file).expect("decode");
+                file.fill(0);
+                assert_eq!(decoded.value, expected);
+            }
+        }
     }
 
     #[cfg(feature = "write")]
