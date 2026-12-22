@@ -4,7 +4,12 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::{future::IntoFuture, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    future::IntoFuture,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use mongodb::options::ClientOptions;
 use rokbattles_api::{
@@ -18,7 +23,11 @@ use rokbattles_api::{
     state::{AppState, DiscordOAuthConfig},
     turnstile::Turnstile,
 };
-use tracing::{debug, error, info};
+use tokio::{net::TcpListener, sync::oneshot};
+use tracing::{debug, error, info, warn};
+
+// Leave headroom within Docker's default 10 second Linux stop timeout.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,6 +44,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    run(started, initialize(config), shutdown_signal()?, DRAIN_TIMEOUT).await
+}
+
+type StartupResult = Result<(TcpListener, axum::Router), Box<dyn std::error::Error>>;
+
+async fn run(
+    started: Instant,
+    startup: impl Future<Output = StartupResult>,
+    shutdown: impl Future<Output = std::io::Result<()>>,
+    drain_timeout: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    tokio::pin!(shutdown);
+    let (listener, app) = tokio::select! {
+        biased;
+        result = &mut shutdown => {
+            result?;
+            info!("API shutdown during startup");
+            return Ok(());
+        }
+        result = startup => result?,
+    };
+    info!(
+        bind_addr = %listener.local_addr()?,
+        duration_ms = elapsed_ms(started),
+        "rokbattles-api ready"
+    );
+
+    let (stop, stopped) = oneshot::channel();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _received = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => return Ok(result?),
+        result = shutdown => result?,
+    }
+    info!("API shutdown requested, draining requests");
+    let _sent = stop.send(());
+    match tokio::time::timeout(drain_timeout, server).await {
+        Ok(result) => {
+            result?;
+            info!("API shutdown complete");
+        }
+        Err(_) => warn!("API shutdown deadline reached, dropping remaining requests"),
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
+}
+
+async fn initialize(config: Config) -> StartupResult {
     let client_options =
         startup_stage("mongo_client_options", ClientOptions::parse(&config.mongo_uri)).await?;
     let database_name = client_options.default_database.clone().ok_or_else(|| {
@@ -106,14 +186,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener =
         startup_stage("listener_bind", tokio::net::TcpListener::bind(&config.bind_addr)).await?;
-    info!(
-        bind_addr = %config.bind_addr,
-        duration_ms = elapsed_ms(started),
-        "rokbattles-api ready"
-    );
-    axum::serve(listener, app).await?;
-
-    Ok(())
+    Ok((listener, app))
 }
 
 /// Identify slow or failed startup steps without serializing their data or errors.
@@ -150,6 +223,94 @@ mod tests {
     use tracing::instrument::WithSubscriber;
 
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_cancels_pending_startup() {
+        run(Instant::now(), std::future::pending(), ready(Ok(())), DRAIN_TIMEOUT)
+            .await
+            .expect("shutdown during startup");
+    }
+
+    #[tokio::test]
+    async fn shutdown_drains_an_active_request_and_closes_the_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        let active = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let handler = {
+            let active = active.clone();
+            let release = release.clone();
+            move || async move {
+                active.notify_one();
+                release.notified().await;
+                "complete"
+            }
+        };
+        let app = axum::Router::new().route("/", axum::routing::get(handler));
+        let shutdown = async {
+            active.notified().await;
+            Ok(())
+        };
+        let server = run(Instant::now(), ready(Ok((listener, app))), shutdown, DRAIN_TIMEOUT);
+        let client = async {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("client")
+                .get(format!("http://{addr}/"))
+                .send()
+                .await
+                .expect("response");
+            assert_eq!(response.text().await.expect("body"), "complete");
+        };
+        let unblock = async {
+            while tokio::net::TcpStream::connect(addr).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            release.notify_one();
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (result, (), ()) = tokio::join!(server, client, unblock);
+            result.expect("drain");
+        })
+        .await
+        .expect("server stopped");
+    }
+
+    #[tokio::test]
+    async fn deadline_ends_the_wait_for_a_stalled_handler() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        let active = Arc::new(tokio::sync::Notify::new());
+        let started = active.clone();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move || async move {
+                started.notify_one();
+                std::future::pending::<()>().await
+            }),
+        );
+        let shutdown = async {
+            active.notified().await;
+            Ok(())
+        };
+        let server = run(Instant::now(), ready(Ok((listener, app))), shutdown, Duration::ZERO);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client")
+            .get(format!("http://{addr}/"))
+            .send();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let result = tokio::select! {
+                result = server => Some(result),
+                _ = client => None,
+            };
+            result.expect("handler should stay pending").expect("shutdown");
+        })
+        .await
+        .expect("drain deadline");
+    }
 
     #[derive(Clone, Default)]
     struct LogBuffer(Arc<Mutex<Vec<u8>>>);
