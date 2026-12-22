@@ -1,6 +1,6 @@
 import { Subheading } from "@/components/ui/heading";
 import type { BaulurLootDocument } from "@/lib/loot-explorer/api";
-import { LootTable } from "./loot-table";
+import { LootSlots } from "./loot-slots";
 
 const numberFormatter = new Intl.NumberFormat("en-US");
 
@@ -31,21 +31,7 @@ export function BaulurRolls({ pool }: { pool: BaulurLootDocument["rollPool"] }) 
           No matching reward results have been observed yet.
         </p>
       ) : null}
-      <div className="space-y-8">
-        {pool.slots.map((slot) => (
-          <section key={slot.slot} className="space-y-3">
-            <Subheading level={3}>{`Slot ${slot.slot.toString()}`}</Subheading>
-            <LootTable
-              loot={slot.loot}
-              noItem={
-                slot.slot > 2 || slot.noItemResults > 0
-                  ? { dropRate: slot.noItemRate, results: slot.noItemResults }
-                  : undefined
-              }
-            />
-          </section>
-        ))}
-      </div>
+      <LootSlots slots={pool.slots} noItem="baulur" />
     </section>
   );
 }
