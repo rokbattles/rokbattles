@@ -104,6 +104,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn report_index_failure_identifies_only_the_first_group_without_database_details() {
+        // Reserve a loopback port without answering the driver handshake.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let client = mongodb::Client::with_uri_str(format!(
+            "mongodb://{addr}/?directConnection=true&serverSelectionTimeoutMS=100"
+        ))
+        .await
+        .expect("client");
+        let store = crate::db::ReportsStore::new(client.database("private_fixture"));
+        let logs = LogBuffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+
+        store.ensure_indexes().with_subscriber(subscriber).await.expect_err("unavailable database");
+
+        let logs = logs.text();
+        assert!(logs.contains("Report index group failed"), "{logs}");
+        assert!(logs.contains("group=\"battle\""), "{logs}");
+        assert!(logs.contains("duration_ms="), "{logs}");
+        assert_eq!(logs.matches("Report index group started").count(), 1);
+        assert!(!logs.contains("private_fixture") && !logs.contains(&addr.to_string()), "{logs}");
+    }
+
+    #[tokio::test]
     async fn logs_nested_route_templates_without_request_data() {
         let logs = LogBuffer::default();
         let writer = logs.clone();
