@@ -8,7 +8,7 @@ use axum::{
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RequestError {
+pub struct RequestError {
     status: StatusCode,
     body: RequestErrorBody,
 }
@@ -29,6 +29,12 @@ impl RequestError {
     pub(crate) const fn with_field(mut self, field: &'static str) -> Self {
         self.body.field = Some(field);
         self
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.body.message)
     }
 }
 

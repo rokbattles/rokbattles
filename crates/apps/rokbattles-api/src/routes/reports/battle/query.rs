@@ -1,8 +1,10 @@
+use axum::http::StatusCode;
 use rustc_hash::FxHashMap;
 
 use crate::{
     db::{BattleListIndex, EarlyKvkSeason, ReceiverCombatIndex},
     error::ApiError,
+    request_error::RequestError,
     routes::reports::common::query::{
         CommanderPair, parse_commander_pair, parse_optional_i64, parse_report_cursors,
     },
@@ -151,7 +153,11 @@ pub(crate) fn parse_reports_request(
         parse_filter_side(params.get("gs").map(String::as_str), "Invalid garrison side")?;
 
     if sides_overlap(rally_side, garrison_side) {
-        return Err(ApiError::bad_request("Rally and garrison cannot overlap on the same side"));
+        return Err(ApiError::Request(RequestError::new(
+            StatusCode::BAD_REQUEST,
+            "report_filters_conflict",
+            "Choose different sides for rally and garrison, or remove one of those filters.",
+        )));
     }
 
     let garrison_building_type =
@@ -167,7 +173,11 @@ pub(crate) fn parse_reports_request(
         || garrison_side != ReportsFilterSide::None
         || garrison_building_type.is_some();
     if open_field && has_role_filter {
-        return Err(ApiError::bad_request("Open field cannot be combined with rally or garrison"));
+        return Err(ApiError::Request(RequestError::new(
+            StatusCode::BAD_REQUEST,
+            "report_filters_conflict",
+            "Turn off Open Field before applying rally or garrison filters.",
+        )));
     }
 
     let receiver_kind = match params.get("kind").map(String::as_str) {
@@ -180,11 +190,22 @@ pub(crate) fn parse_reports_request(
     };
 
     if receiver_kind.is_some() && receiver_id.is_none() {
-        return Err(ApiError::bad_request("Battle kind requires a receiver"));
+        return Err(ApiError::Request(
+            RequestError::new(
+                StatusCode::BAD_REQUEST,
+                "report_filter_requires_receiver",
+                "Select a governor before choosing a personal battle type.",
+            )
+            .with_field("receiver"),
+        ));
     }
 
     if receiver_kind.is_some() && (open_field || has_role_filter) {
-        return Err(ApiError::bad_request("Battle kind cannot be combined with side filters"));
+        return Err(ApiError::Request(RequestError::new(
+            StatusCode::BAD_REQUEST,
+            "report_filters_conflict",
+            "Clear the Open Field, rally, and garrison filters to use a personal battle type.",
+        )));
     }
 
     Ok(ReportsRequest {
@@ -223,7 +244,16 @@ fn parse_filter_subtype(
         (Some(ReportsFilterType::Ark), "3") => ReportsFilterSubtype::ArkOsirisLeague,
         (Some(ReportsFilterType::Ark), "2") => ReportsFilterSubtype::ArkPracticeMatch,
         (Some(ReportsFilterType::Ark), "5") => ReportsFilterSubtype::ArkCustomMatch,
-        _ => return Err(ApiError::bad_request("Invalid subtype for type")),
+        _ => {
+            return Err(ApiError::Request(
+                RequestError::new(
+                    StatusCode::BAD_REQUEST,
+                    "report_subtype_invalid",
+                    "Choose a subtype available for the selected report type, or clear the subtype filter.",
+                )
+                .with_field("subtype"),
+            ));
+        }
     };
 
     Ok(Some(parsed))
