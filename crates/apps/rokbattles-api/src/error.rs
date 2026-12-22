@@ -7,11 +7,15 @@ use axum::{
 };
 use serde::Serialize;
 
+use crate::request_error::RequestError;
+
 /// Errors returned by route handlers.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Request(RequestError),
     #[error("{0}")]
     Conflict(String),
     #[error("{0}")]
@@ -51,32 +55,6 @@ impl ApiError {
     pub fn internal(message: impl Into<String>) -> Self {
         Self::Internal(message.into())
     }
-
-    fn status_code(&self) -> StatusCode {
-        match self {
-            ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            ApiError::Conflict(_) => StatusCode::CONFLICT,
-            ApiError::NotFound(_) => StatusCode::NOT_FOUND,
-            ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
-            ApiError::Gone(_) => StatusCode::GONE,
-            ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        }
-    }
-
-    fn into_body(self) -> ErrorResponse {
-        let error = match self {
-            ApiError::BadRequest(message)
-            | ApiError::Conflict(message)
-            | ApiError::NotFound(message)
-            | ApiError::Forbidden(message)
-            | ApiError::Gone(message) => message,
-            ApiError::Unauthorized => "unauthorized".to_string(),
-            ApiError::Internal(_) => "internal-server-error".to_string(),
-        };
-
-        ErrorResponse { error }
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -86,9 +64,19 @@ struct ErrorResponse {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = self.status_code();
-        let body = Json(self.into_body());
-        (status, body).into_response()
+        let (status, error) = match self {
+            Self::Request(error) => return error.into_response(),
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_owned()),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message),
+            Self::Gone(message) => (StatusCode::GONE, message),
+            Self::Internal(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal-server-error".to_owned())
+            }
+        };
+        (status, Json(ErrorResponse { error })).into_response()
     }
 }
 

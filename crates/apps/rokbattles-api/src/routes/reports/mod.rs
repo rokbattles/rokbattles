@@ -144,18 +144,65 @@ mod tests {
     #[tokio::test]
     async fn battle_list_rejects_incompatible_filters_before_accessing_the_database() {
         let router = report_router().await;
-        for (query, error) in [
-            ("type=home&subtype=1", "Invalid subtype for type"),
-            ("rs=sender&gs=sender", "Rally and garrison cannot overlap on the same side"),
-            ("of=1&gs=sender", "Open field cannot be combined with rally or garrison"),
-            ("kind=rally", "Battle kind requires a receiver"),
+        for (query, code, message, field) in [
+            (
+                "type=home&subtype=invalid-input",
+                "report_subtype_invalid",
+                "Choose a subtype available for the selected report type, or clear the subtype filter.",
+                Some("subtype"),
+            ),
+            (
+                "rs=sender&gs=sender",
+                "report_filters_conflict",
+                "Choose different sides for rally and garrison, or remove one of those filters.",
+                None,
+            ),
+            (
+                "of=1&gs=sender",
+                "report_filters_conflict",
+                "Turn off Open Field before applying rally or garrison filters.",
+                None,
+            ),
+            (
+                "kind=rally",
+                "report_filter_requires_receiver",
+                "Select a governor before choosing a personal battle type.",
+                Some("receiver"),
+            ),
             (
                 "kind=swarming&receiver=123&rs=both",
-                "Battle kind cannot be combined with side filters",
+                "report_filters_conflict",
+                "Clear the Open Field, rally, and garrison filters to use a personal battle type.",
+                None,
             ),
-            ("receiver=-1", "Invalid receiver governor id"),
         ] {
-            assert_invalid_query(&router, &format!("/v1/reports/battle?{query}"), error).await;
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/v1/reports/battle?{query}"))
+                        .body(Body::empty())
+                        .expect("fixture request"),
+                )
+                .await
+                .expect("route response");
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let bytes = to_bytes(response.into_body(), 1024).await.expect("error body");
+            let body: Value = serde_json::from_slice(&bytes).expect("error JSON");
+            let mut expected = serde_json::json!({ "code": code, "message": message });
+            if let Some(field) = field {
+                expected["field"] = serde_json::json!(field);
+            }
+            assert_eq!(body, expected, "{query}");
         }
+
+        assert_invalid_query(
+            &router,
+            "/v1/reports/battle?receiver=-1",
+            "Invalid receiver governor id",
+        )
+        .await;
     }
 }
