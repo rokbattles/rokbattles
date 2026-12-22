@@ -705,6 +705,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn endpoint_timeouts_should_be_distinct_from_the_shared_deadline() {
+        let upstream = MockUpstream::start(Duration::from_secs(5)).await;
+        let forwarder = DoHForwarder::with_test_limits(
+            [upstream.url.clone(), upstream.url.clone()],
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            1,
+        )
+        .expect("forwarder should build");
+        let error = forwarder
+            .forward(&dns_query("private.example"))
+            .await
+            .expect_err("both attempts should time out");
+
+        assert_eq!(
+            error.to_string(),
+            "both upstream DoH attempts failed (primary: upstream DoH endpoint timeout; fallback: upstream DoH endpoint timeout)"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_deadline_should_release_the_only_forwarding_permit() {
+        let upstream = MockUpstream::start(Duration::from_secs(5)).await;
+        let forwarder = DoHForwarder::with_test_limits(
+            [upstream.url.clone(), upstream.url.clone()],
+            Duration::from_secs(2),
+            Duration::from_millis(50),
+            1,
+        )
+        .expect("forwarder should build");
+        let query = dns_query("private.example");
+
+        for _ in 0..2 {
+            assert!(matches!(forwarder.forward(&query).await, Err(crate::ForwardError::Deadline)));
+        }
+    }
+
+    #[tokio::test]
     async fn intra_upstream_timeout_should_return_dns_servfail() {
         let upstream = MockUpstream::start(Duration::from_millis(200)).await;
         let response = send_post(

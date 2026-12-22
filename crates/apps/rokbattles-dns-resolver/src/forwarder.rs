@@ -41,13 +41,13 @@ pub struct DoHForwarder {
 #[derive(Debug, thiserror::Error)]
 pub enum ForwardError {
     /// The HTTP client could not be constructed.
-    #[error("failed to build upstream DoH client: {0}")]
+    #[error("failed to build upstream DoH client")]
     Client(#[source] reqwest::Error),
     /// A built-in endpoint constant could not be parsed.
     #[error("built-in upstream DoH endpoint is invalid")]
     EndpointConfiguration,
     /// The upstream HTTP request failed or timed out.
-    #[error("upstream DoH request failed: {0}")]
+    #[error("upstream DoH {}", request_failure(.0))]
     Request(#[source] reqwest::Error),
     /// The upstream returned an unsuccessful HTTP status.
     #[error("upstream DoH returned HTTP {0}")]
@@ -73,6 +73,19 @@ pub enum ForwardError {
     /// Neither fixed Cloudflare endpoint produced a valid response.
     #[error("both upstream DoH attempts failed (primary: {primary}; fallback: {fallback})")]
     AttemptsFailed { primary: Box<ForwardError>, fallback: Box<ForwardError> },
+}
+
+// Keep transport details available through Error::source, out of transition logs.
+fn request_failure(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "endpoint timeout"
+    } else if error.is_connect() {
+        "connection failed"
+    } else if error.is_body() || error.is_decode() {
+        "response body failed"
+    } else {
+        "transport error"
+    }
 }
 
 impl DoHForwarder {
@@ -278,4 +291,71 @@ fn validate_response(request: &Message, wire_response: &[u8]) -> Result<(), Forw
         return Err(ForwardError::InvalidDnsResponse);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{error::Error as _, net::SocketAddr};
+
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, TcpSocket},
+    };
+
+    use super::*;
+
+    async fn request_error(address: SocketAddr) -> ForwardError {
+        let client =
+            Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().expect("client");
+        let response = client.get(format!("http://{address}/private-marker")).send().await;
+        let cause = match response {
+            Ok(response) => response.bytes().await.expect_err("body should be incomplete"),
+            Err(error) => error,
+        };
+        ForwardError::Request(cause)
+    }
+
+    #[tokio::test]
+    async fn connection_failure_should_keep_the_url_only_in_the_source() {
+        // Reserve a loopback port without listening on it.
+        let socket = TcpSocket::new_v4().expect("create socket");
+        socket.bind("127.0.0.1:0".parse().expect("loopback address")).expect("bind socket");
+        let address = socket.local_addr().expect("reserved port");
+        let error = request_error(address).await;
+
+        assert_eq!(error.to_string(), "upstream DoH connection failed");
+        assert!(error.source().expect("transport source").to_string().contains("private-marker"));
+    }
+
+    #[tokio::test]
+    async fn incomplete_http_response_should_distinguish_headers_from_body() {
+        for (reply, expected) in [
+            ("HTTP/1.1 200 OK\r\n", "upstream DoH transport error"),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",
+                "upstream DoH response body failed",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+            let address = listener.local_addr().expect("mock address");
+            let mock = async {
+                let (socket, _) = listener.accept().await.expect("accept request");
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.expect("read headers") != 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                reader.get_mut().write_all(reply.as_bytes()).await.expect("send partial response");
+            };
+            let ((), error) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(mock, request_error(address))
+            })
+            .await
+            .expect("mock exchange should finish");
+            assert_eq!(error.to_string(), expected);
+        }
+    }
 }
