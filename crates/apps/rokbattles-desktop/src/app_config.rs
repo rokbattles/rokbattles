@@ -120,12 +120,11 @@ impl ConfigStore {
                     return Ok(AppConfig::default());
                 }
 
-                return Err(error).with_context(|| format!("Failed reading {:?}", self.path));
+                return Err(error).context("Failed to read config.json");
             }
         };
 
-        let config = parse_config_bytes(&bytes)
-            .with_context(|| format!("Invalid settings in {:?}", self.path))?;
+        let config = parse_config_bytes(&bytes)?;
         *last_good = Some(config.clone());
 
         Ok(config)
@@ -323,19 +322,34 @@ fn sync_config_directory(path: &Path) -> anyhow::Result<()> {
 }
 
 fn parse_config_bytes(data: &[u8]) -> anyhow::Result<AppConfig> {
-    let value: serde_json::Value = serde_json::from_slice(data).context("Invalid JSON")?;
+    let value: serde_json::Value = serde_json::from_slice(data).map_err(settings_json_error)?;
 
-    // Serde also accepts structs as arrays. Only objects may contain named preferences;
-    // arrays must be legacy directory lists, including an explicitly empty list.
+    // Serde also accepts structs as arrays. Route arrays only to the legacy directory
+    // parser and deserialize the original bytes to preserve positions and duplicate checks.
     if value.is_object() {
-        // Use the original bytes so duplicate preference fields still fail validation.
-        serde_json::from_slice(data).context("Invalid JSON settings")
+        serde_json::from_slice(data).map_err(settings_json_error)
     } else {
-        let dirs =
-            serde_json::from_value::<Vec<String>>(value).context("Invalid JSON directory list")?;
-
+        let dirs = serde_json::from_slice::<Vec<String>>(data).map_err(settings_json_error)?;
         Ok(AppConfig { dirs: Some(dirs), ..AppConfig::default() })
     }
+}
+
+fn settings_json_error(error: serde_json::Error) -> anyhow::Error {
+    use serde_json::error::Category;
+
+    // Watcher logs and command responses include the full error chain. Serde's
+    // message can quote the rejected value, so keep only its category and position.
+    let reason = match error.classify() {
+        Category::Syntax => "syntax error",
+        Category::Data => "invalid settings value",
+        Category::Eof => "unexpected end of file",
+        Category::Io => "read error",
+    };
+    anyhow!(
+        "Invalid JSON in config.json: {reason} at line {} column {}",
+        error.line(),
+        error.column()
+    )
 }
 
 pub(crate) fn read_config(app: &AppHandle) -> anyhow::Result<AppConfig> {
@@ -505,6 +519,39 @@ mod tests {
     fn invalid_json_is_rejected() {
         let err = parse_config_bytes(br#"{"dirs":123}"#).expect_err("invalid config must fail");
         assert!(err.to_string().contains("Invalid JSON"));
+    }
+
+    #[test]
+    fn settings_diagnostics_report_json_positions_without_paths_or_values() {
+        let dir = tempfile::tempdir().expect("settings directory");
+        let path = dir.path().join("private-profile.json");
+        let store = ConfigStore::new(path.clone());
+
+        for bytes in [
+            r#"{"close_behavior":"private-value"}"#,
+            r#"  ["private-value", false]"#,
+            r#"{"dirs":["private-value"]"#,
+        ] {
+            fs::write(&path, bytes).expect("write invalid settings");
+            let mut report = String::new();
+            let read = store.read(|error| report = format!("{error:#}")).expect_err("read");
+            let edit = store.update(|_| ()).expect_err("edit");
+            for message in [report, format!("{read:#}"), format!("{edit:#}")] {
+                assert!(!message.contains("private-"), "{message}");
+                assert!(message.contains("line 1 column "), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_diagnostics_omit_the_path_on_read_failure() {
+        let dir = tempfile::tempdir().expect("settings directory");
+        let store = ConfigStore::new(dir.path().to_owned());
+        let error = store.read(|_| {}).expect_err("cannot read directory as settings");
+        let message = format!("{error:#}");
+        assert!(!message.contains(&*dir.path().to_string_lossy()), "{message}");
+        assert!(message.contains("config.json"), "{message}");
+        assert!(error.is::<io::Error>());
     }
 
     #[test]
