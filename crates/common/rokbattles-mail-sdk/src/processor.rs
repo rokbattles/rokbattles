@@ -58,16 +58,16 @@ impl Processor {
     /// # Errors
     ///
     /// Returns [`ProcessError::DuplicateSection`] for duplicate names before
-    /// launching threads, or if insertion later finds a duplicate. A joined
-    /// thread's panic becomes [`ProcessError::ExtractorPanicked`]. If all joins
+    /// launching threads, or if insertion later finds a duplicate. If workers
+    /// panic, all are joined and the first panic in registration order becomes
+    /// [`ProcessError::ExtractorPanicked`]. If all joins
     /// succeed, the first extraction error in registration order becomes
     /// [`ProcessError::ExtractorFailed`].
     ///
     /// # Panics
     ///
     /// Panics if a scoped thread cannot be spawned or an extractor's `section`
-    /// method panics. After a failed join, the scope joins remaining threads;
-    /// a panic from one of those threads can also propagate from this method.
+    /// method panics.
     pub fn process(&self, input: &Value) -> Result<ProcessedMail, ProcessError> {
         self.ensure_unique_sections()?;
         let mut results = Vec::with_capacity(self.extractors.len());
@@ -83,15 +83,21 @@ impl Processor {
                 handles.push((section, handle));
             }
 
-            // Preserve registration order for errors even when workers finish out of order.
+            // Leaving a panicked worker for the scope to join would panic the caller.
+            let mut first_panic = None;
             for (section, handle) in handles {
-                let result = handle
-                    .join()
-                    .map_err(|_panic_payload| ProcessError::ExtractorPanicked { section })?;
-                results.push((section, result));
+                match handle.join() {
+                    Ok(result) => results.push((section, result)),
+                    Err(_) => {
+                        first_panic.get_or_insert(section);
+                    }
+                }
             }
 
-            Ok(())
+            match first_panic {
+                Some(section) => Err(ProcessError::ExtractorPanicked { section }),
+                None => Ok(()),
+            }
         })?;
 
         // Only inspect extraction errors after joining; a failed join takes precedence.
@@ -179,11 +185,11 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct PanicExtractor;
+    struct PanicExtractor(&'static str);
 
     impl Extractor for PanicExtractor {
         fn section(&self) -> &'static str {
-            "panic"
+            self.0
         }
 
         #[expect(clippy::panic_in_result_fn, reason = "Exercises extractor panic handling.")]
@@ -204,10 +210,22 @@ mod tests {
     fn process_reports_panics() {
         let processor = Processor::new(vec![
             Box::new(TestExtractor { section_name: "one" }),
-            Box::new(PanicExtractor),
+            Box::new(PanicExtractor("panic")),
         ]);
         let input = json!({"value": 10});
         let err = processor.process(&input).unwrap_err();
         assert!(matches!(err, ProcessError::ExtractorPanicked { section: "panic" }));
+    }
+
+    #[test]
+    fn process_reports_first_panic_even_after_an_extraction_error() {
+        let processor = Processor::new(vec![
+            Box::new(ErrorExtractor),
+            Box::new(PanicExtractor("first")),
+            Box::new(PanicExtractor("second")),
+        ]);
+
+        let err = processor.process(&json!({})).unwrap_err();
+        assert!(matches!(err, ProcessError::ExtractorPanicked { section: "first" }));
     }
 }
