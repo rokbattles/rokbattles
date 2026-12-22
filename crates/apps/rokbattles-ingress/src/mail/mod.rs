@@ -80,7 +80,7 @@ pub(crate) async fn store(
     if storage
         .compressed_raw_exists(mail_id)
         .await
-        .map_err(|error| ApiError::database(error.to_string()))?
+        .map_err(|error| ApiError::database("mail existence check", error))?
     {
         return Ok(StoreOutcome::Skipped);
     }
@@ -97,7 +97,7 @@ pub(crate) async fn store(
     let inserted = storage
         .insert_compressed_raw(mail_id, doc)
         .await
-        .map_err(|error| ApiError::database(error.to_string()))?;
+        .map_err(|error| ApiError::database("mail insert", error))?;
 
     Ok(if inserted { StoreOutcome::Stored } else { StoreOutcome::Skipped })
 }
