@@ -86,3 +86,48 @@ async fn run() -> Result<(), ProcessorError> {
 
     process_loop(storage, config).await
 }
+
+#[cfg(test)]
+mod tests {
+    use mongodb::bson::{doc, from_document};
+
+    use super::*;
+
+    #[test]
+    fn missing_uri_names_the_required_setting() {
+        let error = ConfigError::Missing { key: "MONGODB_URI" };
+        assert_eq!(
+            failure_message(&error.into()),
+            "missing required environment variable MONGODB_URI"
+        );
+    }
+
+    #[test]
+    fn index_failure_keeps_only_the_command_code() {
+        let command = from_document(doc! {
+            "code": 86,
+            "codeName": "IndexKeySpecsConflict",
+            "errmsg": "conflicting index in private_database.private_collection",
+        })
+        .unwrap();
+        let error = ProcessorError::Mongo(ErrorKind::Command(command).into());
+        assert_eq!(
+            failure_message(&error),
+            "MongoDB command failed while ensuring indexes (code 86)"
+        );
+    }
+
+    #[test]
+    fn connection_failure_omits_the_endpoint() {
+        let cause =
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "private-host:27017");
+        let error = ProcessorError::Mongo(cause.into());
+        assert_eq!(failure_message(&error), "could not reach MongoDB");
+    }
+
+    #[test]
+    fn unrecognized_driver_failure_omits_its_payload() {
+        let error = ProcessorError::Mongo(mongodb::error::Error::custom("private driver details"));
+        assert_eq!(failure_message(&error), "MongoDB initialization failed");
+    }
+}

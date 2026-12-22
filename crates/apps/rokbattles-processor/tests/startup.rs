@@ -1,8 +1,13 @@
 use std::process::Command;
 
 fn check_failure(uri: &str, concurrency: &str, expected: &str) {
-    let output = Command::new(env!("CARGO_BIN_EXE_rokbattles-processor"))
-        .env_clear()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rokbattles-processor"));
+    command.env_clear();
+    // Keep the child isolated while routing its coverage to the test runner.
+    if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", path);
+    }
+    let output = command
         .env("MONGODB_URI", uri)
         .env("PROCESSOR_CONCURRENCY", concurrency)
         .env("PROCESSOR_BATCH_SIZE", "1")
