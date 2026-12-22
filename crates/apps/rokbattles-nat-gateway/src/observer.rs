@@ -115,14 +115,13 @@ impl<'a> Observer<'a> {
         // Retransmitted SYNs must not reset cipher state. A different initial
         // sequence number on the same tuple starts a new connection instead.
         if !record.reply && packet.flags & 0x17 == 0x02 {
-            if self
-                .flows
-                .get(&key)
-                .is_some_and(|flow| flow.client_next == packet.sequence.wrapping_add(1))
-            {
-                return;
-            }
-            if self.flows.len() >= MAX_FLOWS
+            let client_next = packet.sequence.wrapping_add(1);
+            if let Some(flow) = self.flows.get(&key) {
+                if flow.client_next == client_next {
+                    return;
+                }
+                // A new handshake on this tuple replaces its own decoder in place.
+            } else if self.flows.len() >= MAX_FLOWS
                 && let Some(oldest) =
                     self.flows.iter().min_by_key(|(_, flow)| flow.touched).map(|(key, _)| *key)
             {
@@ -134,7 +133,7 @@ impl<'a> Observer<'a> {
             self.flows.insert(
                 key,
                 Flow {
-                    client_next: packet.sequence.wrapping_add(1),
+                    client_next,
                     server_start: None,
                     reassembly: None,
                     decoder: ServerStreamProcessor::new(self.artifact),
@@ -497,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn flow_capacity_evicts_the_least_recently_touched_decoder() {
+    fn flow_capacity_evicts_the_oldest_decoder_only_for_a_new_tuple() {
         let artifact = RuntimeArtifact::test_fixture();
         let (_directory, _spool, sender, _receiver) = uploads(8);
         let mut observer = Observer::new(&artifact, sender);
@@ -518,13 +517,18 @@ mod tests {
         observer.flows.get_mut(&oldest).expect("second flow").touched = Instant::now()
             .checked_sub(std::time::Duration::from_secs(60))
             .expect("earlier timestamp");
-        let bytes = packet(false, 100, 0, 2, b"");
-        observer.record(capture::Record {
-            sequence: u32::try_from(MAX_FLOWS).expect("sequence"),
-            reply: false,
-            payload: &bytes,
-        });
+        let mut counter = u32::try_from(MAX_FLOWS).expect("sequence");
+        // Reuse an existing tuple with a fresh SYN while another flow is oldest.
+        let mut reconnect = packet(false, 900, 0, 2, b"");
+        reconnect[20..22].copy_from_slice(&1024_u16.to_be_bytes());
+        observer.record(capture::Record { sequence: counter, reply: false, payload: &reconnect });
+        counter += 1;
+        let reused = ("192.0.2.10:1024".parse().expect("client"), oldest.1);
+        assert_eq!(observer.flows[&reused].client_next, 901);
+        assert!(observer.flows.contains_key(&oldest));
+        assert_eq!(observer.flows.len(), MAX_FLOWS);
 
+        feed(&mut observer, &mut counter, false, 100, 0, 2, b"");
         assert_eq!(observer.flows.len(), MAX_FLOWS);
         assert!(!observer.flows.contains_key(&oldest));
     }
