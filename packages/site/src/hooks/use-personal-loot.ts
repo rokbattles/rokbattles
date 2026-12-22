@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toDateInput, todayUtcStartMillis } from "@/lib/loot/date";
 import type { PersonalLootQueryResult } from "@/lib/types/loot";
 
@@ -59,35 +59,48 @@ export function usePersonalLoot(options: PersonalLootOptions): UsePersonalLootRe
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const pending = useRef<{ url: string; controller: AbortController } | null>(null);
+
   const fetchLoot = useCallback(async () => {
     if (governorId == null || !Number.isFinite(governorId)) {
+      pending.current?.controller.abort();
+      pending.current = null;
       setData(null);
       setError(null);
       setLoading(false);
       return;
     }
 
+    const params = buildParams({ endpoint, governorId, type, levels, startParam, endParam });
+    const url = `/proxy/v1/governor/${governorId}/loot/${endpoint}?${params}`;
+
+    // Navigation can rebuild the levels array while the same request is still in flight.
+    if (pending.current?.url === url) return;
+
+    pending.current?.controller.abort();
+    const controller = new AbortController();
+    pending.current = { url, controller };
     setLoading(true);
     setError(null);
 
     try {
-      const params = buildParams({ endpoint, governorId, type, levels, startParam, endParam });
-      const response = await fetch(
-        `/proxy/v1/governor/${governorId}/loot/${endpoint}?${params.toString()}`,
-        { cache: "no-store" }
-      );
+      const response = await fetch(url, { cache: "no-store", signal: controller.signal });
 
       if (!response.ok) {
         throw new Error(`Failed to load loot: ${response.status}`);
       }
 
-      setData((await response.json()) as PersonalLootQueryResult);
-      setError(null);
+      const result = (await response.json()) as PersonalLootQueryResult;
+      if (!controller.signal.aborted) setData(result);
     } catch (fetchError) {
+      if (controller.signal.aborted) return;
       setData(null);
       setError(fetchError instanceof Error ? fetchError.message : "Failed to load loot.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        setLoading(false);
+      }
     }
   }, [endpoint, endParam, governorId, levels, startParam, type]);
 
