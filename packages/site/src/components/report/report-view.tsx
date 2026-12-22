@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ReportEmptyState } from "@/components/report/report-empty-state";
 import { ReportEntryList } from "@/components/report/report-entry-list";
-import { ReportErrorState } from "@/components/report/report-error-state";
 import { ReportLoadingState } from "@/components/report/report-loading-state";
 import { ReportOverviewCard } from "@/components/report/report-overview-card";
+import { ReportStatusMessage } from "@/components/report/report-status-message";
 import { Button } from "@/components/ui/button";
 import { Divider } from "@/components/ui/divider";
 import { Heading } from "@/components/ui/heading";
@@ -71,15 +70,13 @@ export function ReportView({ id }: ReportViewProps) {
           </Button>
         </div>
       </div>
-
       <Divider />
-
       {loading ? (
-        <ReportLoadingState />
+        <ReportLoadingState message="Loading report..." />
       ) : error ? (
-        <ReportErrorState message={error} />
+        <ReportStatusMessage message={error} />
       ) : entries.length === 0 ? (
-        <ReportEmptyState />
+        <ReportStatusMessage message="No battles were found for this hash." />
       ) : (
         <div className="space-y-12">
           {overview && hasOverviewData(overview) ? (
@@ -92,7 +89,6 @@ export function ReportView({ id }: ReportViewProps) {
               <Divider />
             </>
           ) : null}
-
           <ReportEntryList key={normalizedId} entries={entries} />
         </div>
       )}
