@@ -25,7 +25,8 @@ services:
     ports:
       - "4445:8000"
     environment:
-      MONGO_URI: mongodb://mongo:27017/rokbattles
+      RELAY_TOKEN:
+      MONGODB_URI: mongodb://mongo:27017/rokbattles
     networks:
       - rokbattles
   site-processor:
@@ -37,7 +38,7 @@ services:
       mongo:
         condition: service_healthy
     environment:
-      MONGO_URI: mongodb://mongo:27017/rokbattles
+      MONGODB_URI: mongodb://mongo:27017/rokbattles
     networks:
       - rokbattles
   mongo:
