@@ -35,7 +35,7 @@ pub fn router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
 
 fn v2_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
     Router::new()
-        .nest("/global/territory-planner", territory_planner_v2::router())
+        .nest("/global/territory-planner", territory_planner_v2::router(rate_limit_mode))
         .merge(combat_lab::router(rate_limit_mode))
 }
 

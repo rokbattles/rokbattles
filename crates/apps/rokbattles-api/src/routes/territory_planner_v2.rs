@@ -5,12 +5,13 @@
 //! schema, validates all references against private catalog sites, and always
 //! inserts a new snapshot. There are no update, delete, or account-linkage routes.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderValue, StatusCode, header::LOCATION},
+    middleware,
     response::IntoResponse,
     routing::{get, post},
 };
@@ -27,10 +28,14 @@ use tracing::error;
 use crate::{
     db::{TerritoryMapCatalog, TerritoryMapSummary, TerritoryPlanSnapshot},
     error::ApiError,
+    rate_limit::{self, RateLimitMode, RateLimiter},
     state::AppState,
 };
 
 const CDN_BASE: &str = "https://cdn.rokbattles.com/game/territory";
+// Creating an immutable share is an explicit editor action, not autosave.
+const SHARE_BURST: u32 = 4;
+const SHARE_REFILL: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ALLIANCES: usize = 64;
 const MAX_ANNOTATIONS: usize = 500;
@@ -49,13 +54,18 @@ const CACHE_CONTROL: [(&str, &str); 1] = [("Cache-Control", "public, no-cache")]
 ///
 /// The body limit is local to share creation; catalog and share reads have no
 /// request body.
-pub fn router() -> Router<Arc<AppState>> {
+pub fn router(mode: RateLimitMode) -> Router<Arc<AppState>> {
+    let limiter = Arc::new(RateLimiter::new(mode, SHARE_BURST, SHARE_REFILL));
+    let create_share = Router::new()
+        .route("/share", post(share).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)))
+        .route_layer(middleware::from_fn_with_state(limiter, rate_limit::enforce));
+
     Router::new()
         .route("/list", get(list))
         .route("/map/{map}", get(get_map))
         .route("/map/{map}/bin/{category}", get(get_bin))
-        .route("/share", post(share).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)))
         .route("/share/{id}", get(get_share))
+        .merge(create_share)
 }
 
 /// The planner behavior stored in a shared plan.
@@ -588,6 +598,91 @@ mod tests {
 
     use super::*;
     use crate::db::{TerritoryBuildingRule, TerritoryRuleset, TerritorySeason, TerritorySite};
+
+    #[tokio::test]
+    async fn share_write_budget_does_not_limit_reads_or_local_mode() {
+        use axum::{
+            body::Body,
+            http::{Method, Request, header},
+        };
+        use tower::ServiceExt;
+
+        use crate::{
+            build_router,
+            db::{
+                GameLocalizationStore, GameQueryStore, MongoAuthStore, ReportsStore,
+                TerritoryPlannerV2Store,
+            },
+            state::DiscordOAuthConfig,
+        };
+
+        // Missing JSON and invalid share IDs are rejected before any DB operation.
+        let db = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1")
+            .await
+            .expect("test client")
+            .database("unused");
+        let state = Arc::new(AppState::new(
+            Arc::new(MongoAuthStore::new(db.clone())),
+            GameQueryStore::new(db.clone()),
+            GameLocalizationStore::new(db.clone()),
+            ReportsStore::new(db.clone()),
+            TerritoryPlannerV2Store::new(db),
+            DiscordOAuthConfig {
+                client_id: "unused".into(),
+                client_secret: "unused".into(),
+                redirect_uri: "https://example.com/callback".into(),
+            },
+            None,
+        ));
+        let cloudflare = build_router(state.clone(), RateLimitMode::Cloudflare);
+        let local = build_router(state, RateLimitMode::Local);
+
+        async fn send(
+            app: &Router,
+            method: Method,
+            path: &str,
+            ip: Option<&str>,
+        ) -> axum::response::Response {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(ip) = ip {
+                request = request.header("cf-connecting-ip", ip);
+            }
+            app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap()
+        }
+
+        const CREATE: &str = "/v2/global/territory-planner/share";
+        const READ: &str = "/v2/global/territory-planner/share/invalid";
+        let ip = Some("192.0.2.1");
+
+        assert_eq!(
+            send(&cloudflare, Method::POST, CREATE, None).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        for _ in 0..SHARE_BURST {
+            assert_eq!(
+                send(&cloudflare, Method::POST, CREATE, ip).await.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            );
+        }
+        let response = send(&cloudflare, Method::POST, CREATE, ip).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(
+            send(&cloudflare, Method::POST, CREATE, Some("192.0.2.2")).await.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            send(&cloudflare, Method::GET, READ, None).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        for _ in 0..=SHARE_BURST {
+            assert_eq!(
+                send(&local, Method::POST, CREATE, None).await.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            );
+        }
+    }
 
     fn catalog() -> TerritoryMapCatalog {
         TerritoryMapCatalog {
