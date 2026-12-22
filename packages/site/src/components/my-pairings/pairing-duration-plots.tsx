@@ -13,6 +13,7 @@ import {
   YAxis,
 } from "recharts";
 import { formatExact } from "@/lib/pairings/analytics";
+import { formatChartDay, formatChartDayTick } from "@/lib/pairings/chart-date";
 import {
   DURATION_PERCENTILES,
   type DurationPoint,
@@ -20,18 +21,6 @@ import {
 } from "@/lib/pairings/duration";
 import { formatBattleDuration, formatPerformanceAxis } from "@/lib/pairings/performance";
 
-const shortDate = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
-const fullDate = new Intl.DateTimeFormat("en-US", {
-  month: "long",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "UTC",
-});
-const dateValue = (value: string) => new Date(`${value}T00:00:00Z`);
 const ticks = { fontSize: 11, fill: "#a1a1aa" };
 const margin = { top: 8, right: 12, bottom: 4, left: 0 };
 const durationAxis = (value: number) => formatPerformanceAxis(Number(value), "duration");
@@ -86,7 +75,7 @@ export function DurationSpreadPlot({ points, syncId }: PlotProps) {
         <XAxis
           dataKey="date"
           scale="band"
-          tickFormatter={(value) => shortDate.format(dateValue(value))}
+          tickFormatter={formatChartDayTick}
           minTickGap={40}
           axisLine={false}
           tickLine={false}
@@ -159,7 +148,7 @@ function DurationTooltip({
 
   return (
     <div className="rounded-sm border border-white/10 bg-zinc-900 px-3 py-2 text-xs shadow-sm">
-      <p className="mb-2 text-zinc-400">{fullDate.format(dateValue(label))} · UTC</p>
+      <p className="mb-2 text-zinc-400">{formatChartDay(label)} · UTC</p>
       {view === "total" ? (
         <>
           <div className="flex justify-between gap-5 py-0.5">
