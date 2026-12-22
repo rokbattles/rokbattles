@@ -302,10 +302,21 @@ fn capture_status(dirs: &[String], watcher: WatcherStatus) -> CaptureStatus {
 
 #[tauri::command]
 pub(crate) async fn get_capture_status(app: AppHandle) -> Result<CaptureStatus, String> {
+    let settings = app.clone();
+    read_capture_status(
+        move || app_config::read_config(&settings),
+        move || app.state::<WatcherManager>().status(),
+    )
+    .await
+}
+
+async fn read_capture_status(
+    read_config: impl FnOnce() -> anyhow::Result<app_config::AppConfig> + Send + 'static,
+    watcher_status: impl FnOnce() -> WatcherStatus + Send + 'static,
+) -> Result<CaptureStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let config = app_config::read_config(&app).map_err(|error| error.to_string())?;
-        let watcher = app.state::<WatcherManager>().status();
-        Ok(capture_status(config.dirs.as_deref().unwrap_or_default(), watcher))
+        let config = read_config().map_err(|error| error.to_string())?;
+        Ok(capture_status(config.dirs.as_deref().unwrap_or_default(), watcher_status()))
     })
     .await
     .map_err(|_join_error| "Could not finish reading capture status.".to_string())?
@@ -320,6 +331,40 @@ pub(crate) fn notify_capture_changed(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn status_reads_settings_off_the_executor_and_uses_the_last_good_selection() {
+        use std::{fs, sync::Arc, thread};
+
+        let dir = tempfile::tempdir().expect("settings directory");
+        let path = dir.path().join("config.json");
+        let store = Arc::new(app_config::ConfigStore::new(path.clone()));
+        let caller = thread::current().id();
+        let read = || {
+            let store = Arc::clone(&store);
+            move || {
+                assert_ne!(thread::current().id(), caller);
+                store.read(|_| {})
+            }
+        };
+
+        let initial = read_capture_status(read(), || WatcherStatus::Running).await;
+        assert_eq!(initial.expect("first run"), CaptureStatus::NotConfigured);
+
+        fs::write(&path, b"{").expect("invalid settings");
+        let error = read_capture_status(read(), || WatcherStatus::Running)
+            .await
+            .expect_err("unknown configuration must not appear empty");
+        assert!(error.contains("Invalid JSON"));
+
+        fs::write(&path, br#"{"dirs":["mail"]}"#).expect("configured directory");
+        let starting = read_capture_status(read(), || WatcherStatus::Starting).await;
+        assert_eq!(starting.expect("valid settings"), CaptureStatus::Starting);
+
+        fs::write(&path, b"{").expect("interrupt a subsequent read");
+        let exiting = read_capture_status(read(), || WatcherStatus::Exiting).await;
+        assert_eq!(exiting.expect("cached selection with current status"), CaptureStatus::Exiting);
+    }
 
     #[test]
     fn capture_never_appears_active_without_configured_directories() {
