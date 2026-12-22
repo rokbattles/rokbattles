@@ -33,8 +33,8 @@
 //!
 //! The binary defaults to the input directory for output and pretty-printed
 //! JSON. `--pretty` takes an explicit boolean value. Library callers supply all
-//! settings through [`Config`]. A successful CLI run is silent; failures print
-//! the error chain to standard error and exit with status 1.
+//! settings through [`Config`]. A successful CLI run is silent. Runtime failures
+//! print a path-aware diagnostic to standard error and exit with status 1.
 //!
 //! # Contributor guide
 //!
