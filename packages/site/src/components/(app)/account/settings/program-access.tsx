@@ -15,8 +15,9 @@ type ProgramAccessProps = {
 };
 
 export function ProgramAccess({ user }: ProgramAccessProps) {
+  const needsStatus = PROGRAMS.some(({ id }) => !hasRole(user, id));
   const { applications, statusAvailable, loading, refresh, recordApplication } =
-    useProgramApplications();
+    useProgramApplications(needsStatus);
   const [program, setProgram] = useState<ProgramDefinition | null>(null);
   const [notice, setNotice] = useState("");
 

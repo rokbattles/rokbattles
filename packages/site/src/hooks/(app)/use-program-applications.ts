@@ -4,9 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchProgramApplications } from "@/lib/(app)/program-applications";
 import type { ProgramApplication } from "@/lib/(app)/types/program-application";
 
-export function useProgramApplications() {
+export function useProgramApplications(enabled: boolean) {
   const [applications, setApplications] = useState<ProgramApplication[] | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -21,12 +21,19 @@ export function useProgramApplications() {
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      setApplications(null);
+      setLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
+    setLoading(true);
 
     void load(controller.signal);
 
     return () => controller.abort();
-  }, [load]);
+  }, [enabled, load]);
 
   async function refresh() {
     setLoading(true);
