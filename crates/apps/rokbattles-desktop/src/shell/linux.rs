@@ -1,57 +1,14 @@
-//! Tauri 2.12 puts Linux child webviews in a vertical GtkBox, which ignores their
-//! requested position. A GtkOverlay keeps the shell full-size and allocates the
-//! content inside fixed margins, including when shrinking or changing DPI.
+//! Edge resizing for the undecorated Linux launcher. Tauri handles child webview
+//! positioning, but only installs its resize handler for single-webview windows.
 
 use gtk::prelude::*;
 
-pub(super) fn attach(webview: &tauri::Webview, shell: bool) -> Result<(), String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
+pub(super) fn attach_resize_handler(webview: &tauri::Webview) -> Result<(), String> {
     webview
-        .with_webview(move |platform| {
-            let result = (|| {
-                let inner = platform.inner();
-                let container = inner
-                    .parent()
-                    .and_then(|parent| parent.downcast::<gtk::Box>().ok())
-                    .ok_or("Expected the Tauri webview container")?;
-
-                if shell {
-                    attach_resize_handler(inner.upcast_ref::<gtk::Widget>());
-
-                    let overlay = gtk::Overlay::new();
-                    container.remove(&inner);
-                    overlay.add(&inner);
-                    container.pack_start(&overlay, true, true, 0);
-                    overlay.show_all();
-                } else {
-                    let overlay = container
-                        .children()
-                        .into_iter()
-                        .find_map(|child| child.downcast::<gtk::Overlay>().ok())
-                        .ok_or("Launcher overlay is unavailable")?;
-
-                    container.remove(&inner);
-                    inner.set_halign(gtk::Align::Fill);
-                    inner.set_valign(gtk::Align::Fill);
-                    inner.set_margin_start((super::EDGE + super::BORDER) as i32);
-                    inner.set_margin_end((super::EDGE + super::BORDER) as i32);
-                    inner.set_margin_top((super::TITLE_HEIGHT + super::BORDER) as i32);
-                    inner.set_margin_bottom((super::FOOTER_HEIGHT + super::BORDER) as i32);
-
-                    overlay.add_overlay(&inner);
-                    inner.show();
-                }
-
-                Ok(())
-            })();
-
-            if sender.send(result).is_err() {
-                eprintln!("[rokbattles] webview layout receiver was dropped");
-            }
+        .with_webview(|platform| {
+            install_resize_events(platform.inner().upcast_ref::<gtk::Widget>());
         })
-        .map_err(|error| error.to_string())?;
-
-    receiver.recv().map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 fn resize_edge(x: f64, y: f64, width: i32, height: i32) -> Option<gtk::gdk::WindowEdge> {
@@ -81,11 +38,9 @@ fn resizable_window(widget: &gtk::Widget) -> Option<gtk::Window> {
     (window.is_resizable() && !window.is_maximized()).then_some(window)
 }
 
-fn attach_resize_handler(widget: &gtk::Widget) {
+fn install_resize_events(widget: &gtk::Widget) {
     use gtk::{gdk, glib::Propagation};
 
-    // Tauri's Linux handler assumes webview -> box -> window. The overlay adds
-    // one level, so use the actual toplevel instead of a fixed parent chain.
     widget.add_events(gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::BUTTON_PRESS_MASK);
 
     widget.connect_motion_notify_event(|widget, event| {
