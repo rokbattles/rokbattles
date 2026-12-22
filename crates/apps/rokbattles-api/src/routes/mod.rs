@@ -16,6 +16,7 @@ mod governor;
 mod health;
 mod kdmt;
 mod loot_explorer;
+mod loot_limits;
 mod me;
 mod overlays;
 mod pk;
@@ -56,12 +57,6 @@ fn v1_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
         )
         .route("/governor/{governor_id}/overlay/rotate", post(overlays::rotate))
         .route("/pk/battle-reports", post(pk::battle_reports))
-        .route("/global/loot-explorer/barbarians", get(loot_explorer::get_barbarians))
-        .route("/global/loot-explorer/barbarian-forts", get(loot_explorer::get_barbarian_forts))
-        .route("/global/loot-explorer/baulurs", get(loot_explorer::get_baulurs))
-        .route("/global/loot-explorer/karuak-ceremony", get(loot_explorer::get_karuak_ceremony))
-        .route("/global/loot-explorer/strange-incidents", get(loot_explorer::get_strange_incidents))
-        .route("/global/loot-explorer/lohars-trial", get(loot_explorer::get_lohar_trial))
-        .route("/global/loot-explorer/kahars-treasure", get(loot_explorer::get_kahar_treasure))
+        .nest("/global/loot-explorer", loot_limits::router(rate_limit_mode))
         .merge(reports::router(rate_limit_mode))
 }
