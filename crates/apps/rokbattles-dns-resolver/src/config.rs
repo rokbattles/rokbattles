@@ -23,13 +23,13 @@ pub enum ConfigError {
     #[error("GATEWAY must contain only non-empty comma-separated IPv4 addresses")]
     EmptyAddress,
     /// One field was not an IPv4 address.
-    #[error("invalid IPv4 address in GATEWAY: {value}")]
+    #[error("GATEWAY contains an invalid IPv4 address")]
     InvalidAddress { value: String },
     /// Client-facing gateway answers must be publicly routable unicast.
-    #[error("gateway IPv4 address is not public unicast: {address}")]
+    #[error("GATEWAY contains a non-public IPv4 address")]
     NonPublic { address: Ipv4Addr },
     /// Repeating an address does not add a gateway node.
-    #[error("duplicate gateway IPv4 address: {address}")]
+    #[error("GATEWAY contains a duplicate IPv4 address")]
     Duplicate { address: Ipv4Addr },
     /// The finite environment value could not be reserved safely.
     #[error("GATEWAY is too large for available memory")]

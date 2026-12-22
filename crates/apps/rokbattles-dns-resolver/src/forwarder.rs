@@ -41,13 +41,13 @@ pub struct DoHForwarder {
 #[derive(Debug, thiserror::Error)]
 pub enum ForwardError {
     /// The HTTP client could not be constructed.
-    #[error("failed to build upstream DoH client: {0}")]
+    #[error("failed to build upstream DoH client")]
     Client(#[source] reqwest::Error),
     /// A built-in endpoint constant could not be parsed.
     #[error("built-in upstream DoH endpoint is invalid")]
     EndpointConfiguration,
     /// The upstream HTTP request failed or timed out.
-    #[error("upstream DoH request failed: {0}")]
+    #[error("upstream DoH {}", request_failure(.0))]
     Request(#[source] reqwest::Error),
     /// The upstream returned an unsuccessful HTTP status.
     #[error("upstream DoH returned HTTP {0}")]
@@ -73,6 +73,19 @@ pub enum ForwardError {
     /// Neither fixed Cloudflare endpoint produced a valid response.
     #[error("both upstream DoH attempts failed (primary: {primary}; fallback: {fallback})")]
     AttemptsFailed { primary: Box<ForwardError>, fallback: Box<ForwardError> },
+}
+
+// Keep transport details available through Error::source, out of transition logs.
+fn request_failure(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "endpoint timeout"
+    } else if error.is_connect() {
+        "connection failed"
+    } else if error.is_body() || error.is_decode() {
+        "response body failed"
+    } else {
+        "transport error"
+    }
 }
 
 impl DoHForwarder {
