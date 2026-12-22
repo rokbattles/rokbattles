@@ -40,3 +40,28 @@ pub enum ProcessorError {
     #[error("bson serialization failed: {0}")]
     BsonEncode(#[from] mongodb::bson::ser::Error),
 }
+
+impl ProcessorError {
+    /// Stable log labels without payloads, checksums or driver diagnostics.
+    pub(crate) fn category(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "configuration",
+            Self::Mongo(_) => "mongodb",
+            Self::MissingDatabase => "missing_database",
+            Self::PreparationPoolClosed(_) => "preparation_pool_closed",
+            Self::PreparationTask(_) => "preparation_task",
+            Self::MissingField(field) => field,
+            Self::MissingProcessedMetadata => "missing_processed_metadata",
+            Self::UnsupportedCompression(_) => "unsupported_compression",
+            Self::InvalidSize(_) => "invalid_size",
+            Self::SizeMismatch { .. } => "size_mismatch",
+            Self::ChecksumMismatch { .. } => "checksum_mismatch",
+            Self::InvalidMailPayload(_) => "invalid_mail_payload",
+            Self::BinaryDecode(_) => "binary_decode",
+            Self::Decompress(_) => "decompression",
+            Self::UnsupportedMailType(_) => "unsupported_mail_type",
+            Self::Process(_) => "mail_processor",
+            Self::BsonEncode(_) => "bson_encode",
+        }
+    }
+}
