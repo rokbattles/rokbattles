@@ -1,10 +1,9 @@
 "use client";
 
 import { use, useEffect, useRef, useState } from "react";
-import { DuelEmptyState } from "@/components/olympian-arena/duel-empty-state";
-import { DuelErrorState } from "@/components/olympian-arena/duel-error-state";
-import { DuelLoadingState } from "@/components/olympian-arena/duel-loading-state";
 import DuelReportEntryCard from "@/components/olympian-arena/duel-report-entry-card";
+import { ReportLoadingState } from "@/components/report/report-loading-state";
+import { ReportStatusMessage } from "@/components/report/report-status-message";
 import { Button } from "@/components/ui/button";
 import { Divider } from "@/components/ui/divider";
 import { Heading } from "@/components/ui/heading";
@@ -76,11 +75,11 @@ export default function DuelReportView({ duelId, governorId }: DuelReportViewPro
       </div>
       <Divider />
       {!hasValidId || error ? (
-        <DuelErrorState message={error ?? "We could not load this duel."} />
+        <ReportStatusMessage message={error ?? "We could not load this duel."} />
       ) : loading ? (
-        <DuelLoadingState />
+        <ReportLoadingState message="Loading duel report..." />
       ) : entries.length === 0 ? (
-        <DuelEmptyState />
+        <ReportStatusMessage message="No reports were found for this duel." />
       ) : (
         <div className="space-y-12">
           {entries.map((entry, index) => (

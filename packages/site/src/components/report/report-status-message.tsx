@@ -1,11 +1,9 @@
-"use client";
-
 import { Text } from "@/components/ui/text";
 
-export function DuelEmptyState() {
+export function ReportStatusMessage({ message }: { message: string }) {
   return (
     <Text role="status" aria-live="polite">
-      No reports were found for this duel.
+      {message}
     </Text>
   );
 }
