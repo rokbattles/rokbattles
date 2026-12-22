@@ -282,8 +282,10 @@ pub(crate) enum CaptureStatus {
     Exiting,
 }
 
-fn capture_status(configured: bool, watcher: WatcherStatus) -> CaptureStatus {
-    if !configured {
+fn capture_status(dirs: &[String], watcher: WatcherStatus) -> CaptureStatus {
+    // Only the presence of a selection matters. Resolving aliases would touch
+    // every watched filesystem, including disconnected network drives.
+    if !dirs.iter().any(|dir| !dir.trim().is_empty()) {
         return CaptureStatus::NotConfigured;
     }
 
@@ -299,10 +301,14 @@ fn capture_status(configured: bool, watcher: WatcherStatus) -> CaptureStatus {
 }
 
 #[tauri::command]
-pub(crate) fn get_capture_status(app: AppHandle) -> Result<CaptureStatus, String> {
-    let configured = !crate::read_dirs(&app).map_err(|error| error.to_string())?.is_empty();
-
-    Ok(capture_status(configured, app.state::<WatcherManager>().status()))
+pub(crate) async fn get_capture_status(app: AppHandle) -> Result<CaptureStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = app_config::read_config(&app).map_err(|error| error.to_string())?;
+        let watcher = app.state::<WatcherManager>().status();
+        Ok(capture_status(config.dirs.as_deref().unwrap_or_default(), watcher))
+    })
+    .await
+    .map_err(|_join_error| "Could not finish reading capture status.".to_string())?
 }
 
 pub(crate) fn notify_capture_changed(app: &AppHandle) {
@@ -318,8 +324,17 @@ mod tests {
     #[test]
     fn capture_never_appears_active_without_configured_directories() {
         for status in [WatcherStatus::Running, WatcherStatus::Starting, WatcherStatus::Paused] {
-            assert_eq!(capture_status(false, status), CaptureStatus::NotConfigured);
+            assert_eq!(capture_status(&[], status), CaptureStatus::NotConfigured);
         }
+    }
+
+    #[test]
+    fn capture_ignores_blank_entries_but_does_not_require_access_to_selected_dirs() {
+        let mut dirs = vec![String::new(), "  \t".into()];
+        assert_eq!(capture_status(&dirs, WatcherStatus::Running), CaptureStatus::NotConfigured);
+
+        dirs.push(" missing-directory ".into());
+        assert_eq!(capture_status(&dirs, WatcherStatus::Running), CaptureStatus::Active);
     }
 
     #[test]
@@ -331,7 +346,7 @@ mod tests {
             (WatcherStatus::Stopping, CaptureStatus::Stopping),
             (WatcherStatus::Updating, CaptureStatus::Updating),
         ] {
-            assert_eq!(capture_status(true, watcher), expected);
+            assert_eq!(capture_status(&["mail".into()], watcher), expected);
         }
     }
 
