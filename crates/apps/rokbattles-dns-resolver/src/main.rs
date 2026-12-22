@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod shutdown;
+
 #[cfg(all(target_os = "linux", target_env = "musl"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -43,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = router_with_probe(resolver, forwarder, probe);
 
     let listener = tokio::net::TcpListener::bind(BIND_ADDRESS).await?;
-    axum::serve(listener, app).await?;
+    shutdown::serve(listener, app).await?;
 
     Ok(())
 }
