@@ -20,6 +20,8 @@ use rokbattles_api::{
 };
 use tracing::{debug, error, info};
 
+mod mongo_diagnostics;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
@@ -35,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let client_options =
+    let mut client_options =
         startup_stage("mongo_client_options", ClientOptions::parse(&config.mongo_uri)).await?;
     let database_name = client_options.default_database.clone().ok_or_else(|| {
         std::io::Error::new(
@@ -44,6 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
 
+    mongo_diagnostics::configure(&mut client_options);
     let client = mongodb::Client::with_options(client_options)?;
     let database = client.database(&database_name);
     let reports_store = ReportsStore::new(database.clone());
@@ -167,6 +170,53 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn mongo_checkout_diagnostics_are_opt_in_and_log_only_safe_fields() {
+        use mongodb::event::{
+            EventHandler,
+            cmap::{CmapEvent, ConnectionCheckedOutEvent},
+        };
+        use tracing_subscriber::EnvFilter;
+
+        let mut options = ClientOptions::default();
+        let default = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new("rokbattles_api=info,axum=info"))
+            .finish();
+        tracing::subscriber::with_default(default, || mongo_diagnostics::configure(&mut options));
+        assert!(options.cmap_event_handler.is_none());
+
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let diagnostic = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new("rokbattles_api::mongo_checkout=debug"))
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(diagnostic, || {
+            mongo_diagnostics::configure(&mut options);
+
+            let Some(EventHandler::Callback(callback)) = &options.cmap_event_handler else {
+                panic!("Mongo checkout callback should be enabled");
+            };
+            let fixture: ConnectionCheckedOutEvent =
+                serde_json::from_value(serde_json::json!({ "connectionId": 314159 }))
+                    .expect("checkout event fixture");
+            assert_eq!(fixture.connection_id, 314159);
+            callback(CmapEvent::ConnectionCheckedOut(fixture));
+            let failure =
+                serde_json::from_value(serde_json::json!({ "reason": "connectionError" }))
+                    .expect("checkout failure fixture");
+            callback(CmapEvent::ConnectionCheckoutFailed(failure));
+        });
+
+        let output = buffer.0.lock().expect("log buffer");
+        let logs = std::str::from_utf8(&output).expect("UTF-8 logs");
+        assert!(logs.contains("duration_ms=") && logs.contains("success"), "{logs}");
+        assert!(logs.contains("failure") && !logs.contains("connectionError"), "{logs}");
+        assert!(!logs.contains("314159") && !logs.contains("address"), "{logs}");
     }
 
     #[tokio::test]
