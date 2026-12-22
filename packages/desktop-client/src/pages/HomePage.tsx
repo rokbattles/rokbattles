@@ -15,6 +15,10 @@ type HomePageProps = {
 export function HomePage({ logs }: HomePageProps): ReactNode {
   const { banner, showBanner } = useBanner();
   const watchedDirectories = useWatchedDirectories(showBanner);
+  const disableAddAndDiscover =
+    watchedDirectories.isAdding ||
+    watchedDirectories.isDiscovering ||
+    watchedDirectories.isReprocessing;
 
   return (
     <div className="py-6">
@@ -25,22 +29,14 @@ export function HomePage({ logs }: HomePageProps): ReactNode {
           <Button
             variant="outline"
             onClick={watchedDirectories.handleDiscover}
-            disabled={
-              watchedDirectories.isAdding ||
-              watchedDirectories.isDiscovering ||
-              watchedDirectories.isReprocessing
-            }
+            disabled={disableAddAndDiscover}
           >
             {watchedDirectories.isDiscovering ? "Scanning..." : "Auto"}
           </Button>
           <Button
             variant="outline"
             onClick={watchedDirectories.handleAdd}
-            disabled={
-              watchedDirectories.isAdding ||
-              watchedDirectories.isDiscovering ||
-              watchedDirectories.isReprocessing
-            }
+            disabled={disableAddAndDiscover}
           >
             {watchedDirectories.isAdding ? "Adding..." : "Add"}
           </Button>
@@ -55,7 +51,8 @@ export function HomePage({ logs }: HomePageProps): ReactNode {
       </div>
       <WatchedDirectories
         dirs={watchedDirectories.dirs}
-        isLoading={watchedDirectories.isLoading}
+        loadState={watchedDirectories.loadState}
+        onRetry={watchedDirectories.retry}
         onRemove={watchedDirectories.handleRemove}
       />
       <Logs logs={logs} />
