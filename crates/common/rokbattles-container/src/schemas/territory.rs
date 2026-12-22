@@ -299,9 +299,7 @@ impl PayloadReader<'_> {
         let (text, rest) = self.bytes.split_at(length);
         let text = std::str::from_utf8(text)?;
         self.charge(length)?;
-        let mut output = String::new();
-        output.try_reserve_exact(length).map_err(|_error| Error::PayloadTooLarge)?;
-        output.push_str(text);
+        let output = crate::read::copy_text(text)?;
         self.bytes = rest;
         Ok(output)
     }
