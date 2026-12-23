@@ -299,15 +299,15 @@ mod tests {
 
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-        net::{TcpListener, TcpSocket},
+        net::TcpListener,
     };
 
     use super::*;
 
-    async fn request_error(address: SocketAddr) -> ForwardError {
+    async fn request_error(scheme: &str, address: SocketAddr) -> ForwardError {
         let client =
             Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().expect("client");
-        let response = client.get(format!("http://{address}/private-marker")).send().await;
+        let response = client.get(format!("{scheme}://{address}/private-marker")).send().await;
         let cause = match response {
             Ok(response) => response.bytes().await.expect_err("body should be incomplete"),
             Err(error) => error,
@@ -317,11 +317,18 @@ mod tests {
 
     #[tokio::test]
     async fn connection_failure_should_keep_the_url_only_in_the_source() {
-        // Reserve a loopback port without listening on it.
-        let socket = TcpSocket::new_v4().expect("create socket");
-        socket.bind("127.0.0.1:0".parse().expect("loopback address")).expect("bind socket");
-        let address = socket.local_addr().expect("reserved port");
-        let error = request_error(address).await;
+        // Close during TLS setup. A bound but non-listening port can time out on macOS.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let address = listener.local_addr().expect("mock address");
+        let close = async {
+            let (socket, _) = listener.accept().await.expect("accept connection");
+            drop(socket);
+        };
+        let ((), error) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(close, request_error("https", address))
+        })
+        .await
+        .expect("mock exchange should finish");
 
         assert_eq!(error.to_string(), "upstream DoH connection failed");
         assert!(error.source().expect("transport source").to_string().contains("private-marker"));
@@ -351,7 +358,7 @@ mod tests {
                 reader.get_mut().write_all(reply.as_bytes()).await.expect("send partial response");
             };
             let ((), error) = tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(mock, request_error(address))
+                tokio::join!(mock, request_error("http", address))
             })
             .await
             .expect("mock exchange should finish");
