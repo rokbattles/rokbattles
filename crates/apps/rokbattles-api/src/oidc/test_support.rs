@@ -38,7 +38,7 @@ use super::{
     },
 };
 use crate::{
-    auth::{Role, Roles},
+    auth::Role,
     db::{
         AuthRepository, AuthStoreError, DesktopOAuthState, DeveloperApp, DeveloperAppSettings,
         DiscordUserUpsert, GameLocalizationStore, GameQueryStore, ListedSessionRecord,
@@ -62,6 +62,7 @@ struct Auth {
     bob: SessionRecord,
     upstream: Mutex<Vec<OAuthStateRecord>>,
     owner_in_program: AtomicBool,
+    content_creator: AtomicBool,
 }
 
 type AuthResult<'a, T> = BoxFuture<'a, Result<T, AuthStoreError>>;
@@ -94,7 +95,12 @@ impl AuthRepository for Auth {
             USER | BOB => Some(UserRecord {
                 discord_id: id.to_owned(),
                 email: "private@example.com".to_owned(),
-                roles: Roles::default(),
+                roles: self
+                    .content_creator
+                    .load(Ordering::Relaxed)
+                    .then_some(Role::ContentCreator)
+                    .into_iter()
+                    .collect(),
             }),
             APP_OWNER => Some(UserRecord {
                 discord_id: id.to_owned(),
@@ -453,6 +459,7 @@ impl Fixture {
             bob: session(BOB),
             upstream: Mutex::new(Vec::new()),
             owner_in_program: AtomicBool::new(true),
+            content_creator: AtomicBool::new(false),
         });
         let app = ObjectId::new();
         let memory = Arc::new(Memory {
@@ -472,6 +479,7 @@ impl Fixture {
             profile_limiter: RateLimiter::new(mode, burst, refill_every),
             governor_binds_read_limiter: RateLimiter::new(mode, burst, refill_every),
             governor_data_read_limiter: RateLimiter::new(mode, burst, refill_every),
+            governor_overlay_read_limiter: RateLimiter::new(mode, burst, refill_every),
         };
         let mut state = AppState::new(
             auth.clone(),
@@ -502,6 +510,10 @@ impl Fixture {
 
     pub(super) fn remove_owner_from_developer_program(&self) {
         self.auth.owner_in_program.store(false, Ordering::Relaxed);
+    }
+
+    pub(super) fn add_content_creator_role(&self) {
+        self.auth.content_creator.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn remove_account_subject(&self) {

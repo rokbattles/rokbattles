@@ -15,10 +15,11 @@ use reqwest::Url;
 
 use super::{
     governor::{bind, loot, resources},
+    overlays::mine as overlay,
     reports::{battle, duelbattle2},
 };
 use crate::{
-    auth::AuthenticatedSession,
+    auth::{AuthenticatedSession, Role},
     error::ApiError,
     oidc::{self, AppAccess, Scope},
     rate_limit::{self, RateLimitMode, RateLimiter},
@@ -64,6 +65,13 @@ pub(super) fn router(mode: RateLimitMode) -> Router<Arc<AppState>> {
                 .route("/governors/{governor_id}/resources", get(resources::get))
                 .route("/governors/{governor_id}/resources/carriage", get(resources::carriage::get))
                 .route_layer(Extension(Scope::GovernorDataRead)),
+        )
+        .merge(
+            Router::new()
+                .route("/governors/{governor_id}/overlay", get(overlay::settings))
+                .route("/governors/{governor_id}/overlay/battles", get(overlay::battles))
+                .route("/governors/{governor_id}/overlay/pairings", get(overlay::pairings))
+                .route_layer(Extension(Scope::GovernorOverlayRead)),
         );
 
     let writes = Router::new()
@@ -146,6 +154,22 @@ impl AccountAccess {
         self.governor_claim(state, governor_id).await.map(|_| ())
     }
 
+    pub(crate) async fn has_role(&self, state: &AppState, role: Role) -> Result<bool, ApiError> {
+        match self {
+            Self::Session(session) => Ok(session.has_role(role)),
+            Self::App(access) => {
+                // Read the current role instead of adding roles to issued tokens.
+                let user = state
+                    .auth_store
+                    .find_user_by_discord_id(&access.account_id)
+                    .await
+                    .map_err(|error| ApiError::internal(error.to_string()))?
+                    .ok_or_else(ApiError::unauthorized)?;
+                Ok(user.roles.contains(role))
+            }
+        }
+    }
+
     pub(crate) async fn ensure_active(&self, state: &AppState) -> Result<(), ApiError> {
         match self {
             Self::Session(session) => session.ensure_active(state.auth_store.as_ref()).await,
@@ -178,6 +202,7 @@ impl FromRequestParts<Arc<AppState>> for AccountAccess {
                     Scope::OpenId => Some(&oidc.profile_limiter),
                     Scope::GovernorBindsRead => Some(&oidc.governor_binds_read_limiter),
                     Scope::GovernorDataRead => Some(&oidc.governor_data_read_limiter),
+                    Scope::GovernorOverlayRead => Some(&oidc.governor_overlay_read_limiter),
                     Scope::ProfileRead | Scope::GovernorBindsWrite => None,
                 };
                 if let Some(limiter) = limiter {
