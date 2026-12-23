@@ -682,6 +682,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn browser_sign_in_and_logout_keep_session_responses_private() {
+        let fixture = Fixture::new().await;
+        let login = fixture.call(Method::GET, "/v1/auth/discord/login", &[], String::new()).await;
+        assert_eq!(login.status(), StatusCode::TEMPORARY_REDIRECT);
+        let discord = Url::parse(location(&login)).expect("Discord authorize");
+        let state = query(&discord, "state");
+        let callback = format!("/v1/auth/discord/callback?state={state}&code=fake-upstream-code");
+        let session = fixture.call(Method::GET, &callback, &[], String::new()).await;
+        assert_eq!(session.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&session), "/");
+        let cookie = first_cookie(&session);
+        assert!(cookie.starts_with("sid="));
+        let logout = fixture
+            .call(Method::POST, "/v1/auth/logout", &[("cookie", cookie)], String::new())
+            .await;
+        assert_eq!(logout.status(), StatusCode::OK);
+        assert_eq!(first_cookie(&logout), "sid=");
+        let incomplete =
+            fixture.call(Method::GET, "/v1/auth/discord/callback", &[], String::new()).await;
+        assert_eq!(incomplete.status(), StatusCode::BAD_REQUEST);
+
+        for response in [login, session, logout, incomplete] {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        }
+    }
+
+    #[tokio::test]
     async fn switching_accounts_ends_the_session_and_requires_consent_again() {
         let fixture = Fixture::new().await;
         let (review, cookie) = fixture.start("openid profile:read").await;
