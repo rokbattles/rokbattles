@@ -1,12 +1,16 @@
-"use client";
-
-import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 
-export function DeauthorizeApp({ id, name }: { id: string; name: string }) {
-  const router = useRouter();
+import { deauthorizeApp } from "@/lib/(app)/authorized-apps";
+
+type DeauthorizeAppProps = {
+  id: string;
+  name: string;
+  onDeauthorized: (id: string) => void;
+};
+
+export function DeauthorizeApp({ id, name, onDeauthorized }: DeauthorizeAppProps) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(false);
 
@@ -15,14 +19,8 @@ export function DeauthorizeApp({ id, name }: { id: string; name: string }) {
 
     startTransition(async () => {
       try {
-        const response = await fetch(`/proxy/v1/auth/authorized-apps/${encodeURIComponent(id)}`, {
-          method: "DELETE",
-        });
-        if (!response.ok) {
-          setError(true);
-          return;
-        }
-        router.refresh();
+        await deauthorizeApp(id);
+        onDeauthorized(id);
       } catch {
         setError(true);
       }

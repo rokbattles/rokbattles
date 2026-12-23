@@ -1,13 +1,18 @@
+"use client";
+
 import { DeauthorizeApp } from "@/components/(app)/account/settings/deauthorize-app";
 import { SettingsEmptyState } from "@/components/(app)/account/settings/settings-empty-state";
 import { Subheading } from "@/components/ui/heading";
 import { Text, TextLink } from "@/components/ui/text";
-
-import type { AuthorizedApp } from "@/lib/(app)/authorized-apps";
+import { useAuthorizedApps } from "@/hooks/(app)/use-authorized-apps";
 
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
 
-export function AuthorizedApps({ apps }: { apps: AuthorizedApp[] | null }) {
+export function AuthorizedApps() {
+  const { apps, removeApp } = useAuthorizedApps();
+  if (apps === undefined) {
+    return <SettingsEmptyState>Loading authorized apps…</SettingsEmptyState>;
+  }
   if (!apps) {
     return <SettingsEmptyState>Authorized apps could not be loaded.</SettingsEmptyState>;
   }
@@ -46,7 +51,7 @@ export function AuthorizedApps({ apps }: { apps: AuthorizedApp[] | null }) {
               <li key={permission.id}>{permission.description}</li>
             ))}
           </ul>
-          <DeauthorizeApp id={app.id} name={app.name} />
+          <DeauthorizeApp id={app.id} name={app.name} onDeauthorized={removeApp} />
         </article>
       ))}
     </div>
