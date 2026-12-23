@@ -41,6 +41,8 @@ impl DatabaseFailure {
 /// entry errors use the message in the batch result without changing its HTTP status.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    #[error("upload timed out")]
+    Timeout,
     #[error("{0}")]
     BadRequest(String),
     #[error("decompressed mail exceeds the upload size limit")]
@@ -82,6 +84,7 @@ impl ApiError {
 
     fn status_code(&self) -> StatusCode {
         match self {
+            ApiError::Timeout => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
             ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::UnsupportedType(_) => StatusCode::UNPROCESSABLE_ENTITY,

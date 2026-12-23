@@ -56,7 +56,7 @@ pub(super) async fn upload(
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
     let user_agent = extract_user_agent(&headers)?;
-    let upload = read_upload(&mut multipart).await?;
+    let upload = state.read(read_upload(&mut multipart)).await?;
     let buffer = upload.bytes;
 
     let decoded = rokbattles_mail_codec::decode(&buffer)

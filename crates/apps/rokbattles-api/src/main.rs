@@ -4,11 +4,16 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::{future::IntoFuture, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    future::IntoFuture,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use mongodb::options::ClientOptions;
 use rokbattles_api::{
-    build_router,
+    build_router_with_uploads,
     config::Config,
     db::{
         DeveloperAppsStore, GameLocalizationStore, GameQueryStore, MongoAuthStore,
@@ -17,13 +22,21 @@ use rokbattles_api::{
     oidc::{Oidc, OidcConfig},
     state::{AppState, DiscordOAuthConfig},
     turnstile::Turnstile,
+    uploads,
 };
 use tracing::{debug, error, info};
 
 mod mongo_diagnostics;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let result = runtime.block_on(run());
+    // Detached uploads may still be finishing after a client disconnect.
+    runtime.shutdown_timeout(Duration::from_secs(10));
+    result
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let dotenv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".env");
     // Environment variables can be supplied without a local .env file.
@@ -105,7 +118,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(oidc) => state.with_oidc(oidc),
         None => state,
     };
-    let app = build_router(Arc::new(state), config.rate_limit_mode);
+    let uploads = uploads::from_env(rate_limit_mode).await?;
+    let app = build_router_with_uploads(Arc::new(state), rate_limit_mode, uploads);
 
     let listener =
         startup_stage("listener_bind", tokio::net::TcpListener::bind(&config.bind_addr)).await?;
@@ -114,9 +128,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         duration_ms = elapsed_ms(started),
         "rokbattles-api ready"
     );
-    axum::serve(listener, app).await?;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _result = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result?,
+        result = shutdown_signal() => {
+            result?;
+            info!("draining API requests");
+            let _result = stop.send(());
+            tokio::time::timeout(Duration::from_secs(95), server).await??;
+        }
+    }
 
     Ok(())
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _signal = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
 
 /// Identify slow or failed startup steps without serializing their data or errors.

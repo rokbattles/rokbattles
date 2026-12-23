@@ -3,7 +3,8 @@
 use std::env;
 
 /// Runtime configuration loaded from environment variables.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Config {
     /// Connection URI including the database used by ingress.
     pub mongo_uri: String,
