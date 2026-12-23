@@ -63,7 +63,7 @@ fn log_completion(route: &str, method: &str, status: StatusCode, elapsed: Durati
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         io::{self, Write},
         sync::{Arc, Mutex},
@@ -82,7 +82,7 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Default)]
-    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
     impl Write for LogBuffer {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -98,7 +98,7 @@ mod tests {
     }
 
     impl LogBuffer {
-        fn text(&self) -> String {
+        pub(crate) fn text(&self) -> String {
             String::from_utf8(self.0.lock().expect("log buffer").clone()).expect("UTF-8 log")
         }
     }

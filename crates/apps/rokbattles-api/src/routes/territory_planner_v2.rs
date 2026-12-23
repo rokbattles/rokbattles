@@ -330,17 +330,17 @@ async fn get_share(
         .map_err(internal_mongo)?
         .ok_or_else(|| ApiError::not_found("territory plan not found"))?;
     if validate_token(&snapshot.plan.map, "map").is_err() {
-        error!(plan_id = %snapshot.id, "stored territory plan has an invalid map identifier");
+        error!("stored territory plan has an invalid map identifier");
         return Err(ApiError::not_found("territory plan not found"));
     }
     let Some(catalog) =
         state.territory_planner_v2.find_map(&snapshot.plan.map).await.map_err(internal_mongo)?
     else {
-        error!(plan_id = %snapshot.id, "stored territory plan references a missing map");
+        error!("stored territory plan references a missing map");
         return Err(ApiError::not_found("territory plan not found"));
     };
     if validate_stored_plan(&snapshot.plan, &catalog).is_err() {
-        error!(plan_id = %snapshot.id, "stored territory plan failed current validation");
+        error!("stored territory plan failed current validation");
         return Err(ApiError::not_found("territory plan not found"));
     }
     Ok((StatusCode::OK, Json(ShareResponse { id: snapshot.id, plan: snapshot.plan })))
@@ -588,7 +588,10 @@ fn is_duplicate_key(error: &mongodb::error::Error) -> bool {
 }
 
 fn internal_mongo(error_value: mongodb::error::Error) -> ApiError {
-    error!(error = %error_value, "territory planner database operation failed");
+    error!(
+        kind = crate::db::mongo_error_kind(&error_value),
+        "territory planner database operation failed"
+    );
     ApiError::internal("territory planner database operation failed")
 }
 
@@ -598,6 +601,25 @@ mod tests {
 
     use super::*;
     use crate::db::{TerritoryBuildingRule, TerritoryRuleset, TerritorySeason, TerritorySite};
+
+    #[test]
+    fn database_failures_log_only_the_error_kind() {
+        let logs = crate::observability::tests::LogBuffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let error = mongodb::error::Error::from(std::io::Error::other("private-plan-data"));
+        let result = tracing::subscriber::with_default(subscriber, || internal_mongo(error));
+
+        let log = logs.text();
+        assert!(log.contains("territory planner database operation failed"));
+        assert!(log.contains("kind=\"io\""));
+        assert!(!log.contains("private-plan-data"));
+        assert_eq!(result.into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     #[tokio::test]
     async fn share_write_budget_does_not_limit_reads_or_local_mode() {
