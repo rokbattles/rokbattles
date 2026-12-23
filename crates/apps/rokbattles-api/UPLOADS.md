@@ -4,9 +4,9 @@ Both binaries use the same Axum handlers, codec, registry, reconstructor and
 MongoDB storage. The API leaves the routes absent unless `UPLOAD_ARTIFACT_PATH`
 is set. No client release or public URL change is needed.
 
-| Existing ingress path | Caller and contract |
-| --- | --- |
-| POST `/v2/upload` | Desktop watcher sends a binary multipart file with a matching numeric filename ID. Identity, gzip and Brotli apply to the part. The client checks the ID and expects 201 stored or 200 skipped. |
+| Existing ingress path   | Caller and contract                                                                                                                                                                                                                                                                                                              |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST `/v2/upload`       | Desktop watcher sends a binary multipart file with a matching numeric filename ID. Identity, gzip and Brotli apply to the part. The client checks the ID and expects 201 stored or 200 skipped.                                                                                                                                  |
 | POST `/v2/relay/upload` | NAT gateway spool uses the shared gateway uploader. Preserve bearer authorization, optional server/player context and up to 512 raw mail fields. HTTP 200 returns ordered stored/skipped/rejected results. Even rejected entries count as acknowledged. Failed requests and invalid acknowledgements retain the batch for retry. |
 
 Both routes check the ROKBattles user-agent format. This does not authenticate
