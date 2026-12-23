@@ -485,7 +485,7 @@ mod tests {
     use super::*;
     use crate::watcher::{
         store::{QueuedUpload, UploadStore, file_sig},
-        upload::tests::{respond_once, response},
+        upload::tests::{bind_upload_api, response},
     };
 
     // These checks wait on real filesystem scans, durable SQLite writes, and loopback HTTP.
@@ -521,19 +521,47 @@ mod tests {
     }
 
     async fn wait_for_uploads(dir: &Path, matches: impl Fn(&UploadStore) -> bool) -> UploadStore {
-        tokio::time::timeout(PROGRESS_TIMEOUT, async {
-            loop {
-                if let Ok(store) = UploadDb::read_for_test(dir)
-                    && matches(&store)
-                {
-                    return store;
-                }
+        tokio::time::timeout(PROGRESS_TIMEOUT, poll_uploads(dir, matches))
+            .await
+            .expect("expected durable watcher state")
+    }
 
-                tokio::time::sleep(Duration::from_millis(10)).await;
+    async fn poll_uploads(dir: &Path, matches: impl Fn(&UploadStore) -> bool) -> UploadStore {
+        loop {
+            if let Ok(store) = UploadDb::read_for_test(dir)
+                && matches(&store)
+            {
+                return store;
             }
-        })
-        .await
-        .expect("expected durable watcher state")
+
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn upload_and_acknowledge_mail_one(
+        config: &Path,
+        mail: PathBuf,
+        reply: String,
+    ) -> UploadStore {
+        use tokio::time::{Instant, timeout_at};
+
+        // The direct HTTP tests' five-second mock can expire during watcher startup.
+        // Keep the listener alive and share one progress budget through the SQLite commit.
+        let (url, serve) = bind_upload_api(reply).await;
+        let deadline = Instant::now() + PROGRESS_TIMEOUT;
+        let mut watcher = start_fixture(config.to_owned(), mail, url);
+
+        let request = timeout_at(deadline, serve).await.expect("local API answered the upload");
+        assert!(String::from_utf8_lossy(&request).contains(r#"filename="Persistent.Mail.1""#));
+
+        let completed =
+            timeout_at(deadline, poll_uploads(config, |store| store.acknowledged.contains("1")))
+                .await
+                .expect("watcher persisted the acknowledgement after the API reply");
+        watcher.request_stop();
+        watcher.join().await.expect("stop after upload");
+
+        completed
     }
 
     #[tokio::test]
@@ -697,14 +725,8 @@ mod tests {
         .expect("legacy history");
         fs::write(&legacy_path, &legacy).expect("previously acknowledged mail");
 
-        let (url, server) =
-            respond_once(response("200 OK", r#"{"status":"skipped","mail_id":"1"}"#)).await;
-
-        let mut watcher = start_fixture(config.clone(), mail, url);
-        let completed = wait_for_uploads(&config, |store| store.acknowledged.contains("1")).await;
-        watcher.request_stop();
-        watcher.join().await.expect("stop after fresh processing");
-        server.await.expect("old acknowledgement must not suppress upload");
+        let reply = response("200 OK", r#"{"status":"skipped","mail_id":"1"}"#);
+        let completed = upload_and_acknowledge_mail_one(&config, mail, reply).await;
 
         assert!(completed.pending.is_empty());
         assert_eq!(fs::read(&legacy_path).expect("legacy history retained"), legacy);
@@ -769,13 +791,8 @@ mod tests {
         drop(db);
 
         write_mail(&mail, 1);
-        let (url, server) =
-            respond_once(response("201 Created", r#"{"status":"stored","mail_id":"1"}"#)).await;
-        let mut watcher = start_fixture(config.clone(), mail, url);
-        let completed = wait_for_uploads(&config, |store| store.acknowledged.contains("1")).await;
-        watcher.request_stop();
-        watcher.join().await.expect("stop after restored source uploads");
-        server.await.expect("restored source reaches ingress");
+        let reply = response("201 Created", r#"{"status":"stored","mail_id":"1"}"#);
+        let completed = upload_and_acknowledge_mail_one(&config, mail, reply).await;
 
         assert!(completed.pending.is_empty());
     }
