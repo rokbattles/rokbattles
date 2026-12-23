@@ -141,7 +141,7 @@ function BattleReportsSubnav({ pathname }: { pathname: string }) {
 
 export function PlatformLayout({ children, initialUser }: PlatformLayoutProps) {
   const pathname = usePathname();
-  const { user, loading, refresh } = useCurrentUser({ initialUser });
+  const { user, loading } = useCurrentUser({ initialUser });
   const governorContext = use(GovernorContext);
   const [collapsedCategories, setCollapsedCategories] = useState<
     Partial<Record<SidebarCategoryLabel, boolean>>
@@ -177,11 +177,12 @@ export function PlatformLayout({ children, initialUser }: PlatformLayoutProps) {
     const response = await fetch("/proxy/v1/auth/logout", { method: "POST" });
 
     if (response.ok) {
-      await refresh();
+      // Unmount account pages and discard the in-memory router cache with the session.
+      window.location.replace("/");
     } else {
       console.error("Failed to logout");
     }
-  }, [refresh]);
+  }, []);
 
   return (
     <SidebarLayout
