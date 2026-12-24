@@ -14,6 +14,8 @@ use crate::{
 
 #[cfg(test)]
 mod rate_limit_tests;
+#[cfg(test)]
+mod visibility_tests;
 
 const LIST_BURST: u32 = 3;
 // Round the refill interval up so the sustained rate does not exceed 3/s.
@@ -69,7 +71,7 @@ mod tests {
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
-    use mongodb::Client;
+    use mongodb::{Client, Database};
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -88,6 +90,10 @@ mod tests {
             .await
             .expect("construct fixture client")
             .database("unused");
+        router_for_db(db)
+    }
+
+    pub(super) fn router_for_db(db: Database) -> Router {
         let state = AppState::new(
             Arc::new(MongoAuthStore::new(db.clone())),
             GameQueryStore::new(db.clone()),
