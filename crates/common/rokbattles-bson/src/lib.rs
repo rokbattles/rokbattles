@@ -313,4 +313,69 @@ mod tests {
         assert_eq!(bson_to_f64_loose(&Bson::String(" 56.8 ".to_owned())), Some(56.8));
         assert_eq!(bson_to_f64_loose(&Bson::String("nan".to_owned())), None);
     }
+
+    #[test]
+    fn literal_paths_distinguish_nested_fields_nulls_and_missing_keys() {
+        let document = doc! {
+            "body.count": 42,
+            "body": { "count": -3.75, "flag": false, "name": "alpha", "extra": null },
+        };
+
+        assert_eq!(nested_document(&document, &[]), Some(&document));
+        assert_eq!(nested_value(&document, &[]), None);
+        assert_eq!(nested_i64_exact(&document, &["body.count"]), Some(42));
+        assert_eq!(nested_i64_exact(&document, &["body", "count"]), None);
+        assert_eq!(nested_i64(&document, &["body", "count"]), Some(-3));
+        assert_eq!(nested_f64(&document, &["body", "count"]), Some(-3.75));
+        assert_eq!(nested_bool(&document, &["body", "flag"]), Some(false));
+        assert_eq!(nested_bool(&document, &["body", "count"]), None);
+        assert_eq!(nested_string(&document, &["body", "name"]).as_deref(), Some("alpha"));
+        assert_eq!(nested_value(&document, &["body", "extra"]), Some(&Bson::Null));
+        assert_eq!(nested_value(&document, &["body", "absent"]), None);
+    }
+
+    #[test]
+    fn arrays_preserve_order_and_cannot_be_traversed_as_documents() {
+        let document = doc! { "items": ["first", 2], "empty": [], "scalar": 1 };
+
+        assert_eq!(
+            nested_array(&document, &["items"]).map(Vec::as_slice),
+            Some([Bson::from("first"), Bson::Int32(2)].as_slice())
+        );
+        assert_eq!(nested_array(&document, &["empty"]).map(Vec::len), Some(0));
+        assert_eq!(nested_array(&document, &["scalar"]), None);
+        assert_eq!(nested_value(&document, &["items", "0"]), None);
+    }
+
+    #[test]
+    fn double_conversions_check_signed_bounds_before_casting() {
+        let limit = 2_f64.powi(63);
+        for (value, expected) in [
+            ((-limit).next_down(), None),
+            (-limit, Some(i64::MIN)),
+            (limit.next_down(), Some(i64::MAX - 1023)),
+            (limit, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(bson_to_i64(&Bson::Double(value)), expected, "{value:?}");
+            assert_eq!(bson_to_i64_exact(&Bson::Double(value)), expected, "{value:?}");
+        }
+        assert_eq!(bson_to_u64(&Bson::Double(limit)), None);
+        assert_eq!(bson_to_u64(&Bson::Double(-0.75)), Some(0));
+        assert_eq!(bson_to_u64(&Bson::Double(-1.0)), None);
+    }
+
+    #[test]
+    fn loose_parsing_distinguishes_integer_text_from_finite_float_text() {
+        let exponent = Bson::from(" 1.25e2 ");
+        assert_eq!(bson_to_f64(&exponent), None);
+        assert_eq!(bson_to_f64_loose(&exponent), Some(125.0));
+        assert_eq!(bson_to_i64_loose(&exponent), None);
+        assert_eq!(bson_to_i64_loose(&Bson::from("9223372036854775808")), None);
+        assert_eq!(bson_to_i64_loose(&Bson::Double(12.5)), None);
+        assert_eq!(bson_to_f64_loose(&Bson::from("1e999")), None);
+        assert_eq!(bson_to_f64_loose(&Bson::Double(f64::NEG_INFINITY)), None);
+        assert_eq!(bson_to_f64(&Bson::Int32(-12)), Some(-12.0));
+        assert_eq!(bson_to_f64(&Bson::Int64(9_007_199_254_740_993)), Some(9_007_199_254_740_992.0));
+    }
 }
