@@ -293,11 +293,10 @@ impl ReportsStore {
                 .build(),
         ];
 
-        for model in models {
-            self.mails_battle.create_index(model).await?;
-        }
+        // Check the base indexes in one round trip. Keep the public feed batch
+        // separate so a fresh database does not build every battle index at once.
+        self.mails_battle.create_indexes(models).await?;
 
-        // Build the public feed indexes together so upgrades need one collection scan.
         self.mails_battle.create_indexes(BattleListIndex::models()).await?;
 
         Ok(())
