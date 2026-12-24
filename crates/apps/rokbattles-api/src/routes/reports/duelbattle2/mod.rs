@@ -34,6 +34,8 @@ use crate::{
 mod detail_mapper;
 mod list_mapper;
 mod query;
+#[cfg(test)]
+mod raw_shadow;
 mod types;
 
 // 1 month
