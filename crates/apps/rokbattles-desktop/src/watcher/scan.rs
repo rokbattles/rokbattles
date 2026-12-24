@@ -22,7 +22,7 @@ use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
 
 use super::{
-    mail::mail_id_for_path,
+    mail::{mail_id_for_path, parse_rok_mail_id},
     state::WatcherState,
     store::{QueuedUpload, file_sig},
 };
@@ -281,6 +281,11 @@ pub(crate) fn queue_fs_event(
     }
 
     for path in event.paths {
+        // A rename can include both a temporary name and the completed mail.
+        // Keep unrelated paths out of the bounded queue even during bursts.
+        if path.file_name().and_then(|name| name.to_str()).and_then(parse_rok_mail_id).is_none() {
+            continue;
+        }
         if sender.try_send(path).is_err() {
             rescan.store(true, Ordering::Relaxed);
             break;
@@ -382,6 +387,22 @@ mod tests {
             tests::{client, respond_once, response},
         },
     };
+
+    #[test]
+    fn unrelated_changes_leave_room_for_the_mail_side_of_a_rename() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let rescan = AtomicBool::new(false);
+        let path = PathBuf::from("mail/Persistent.Mail.001");
+        let event = notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Name(
+            notify::event::RenameMode::Both,
+        )))
+        .add_path(PathBuf::from("mail/Persistent.Mail.001.tmp"))
+        .add_path(path.clone());
+        queue_fs_event(&sender, &rescan, Ok(event));
+
+        assert_eq!(receiver.try_recv().expect("renamed mail"), path);
+        assert!(!rescan.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn read_notifications_do_not_feed_the_discovery_queue_but_writes_and_rescans_do() {
