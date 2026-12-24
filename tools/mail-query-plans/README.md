@@ -52,3 +52,26 @@ Splitting alone did not reduce keys examined here. A public ID lookup
 without a known route needed three probes across the synthetic Rss, System
 and Battle partitions to check for matches, compared with one in a mixed
 collection. Partition-local uniqueness needs a separate global guarantee.
+
+## Sorting and page depth
+
+On the same partial index, run explain for each seven-row page. The first
+variant expresses the date window and continuation as ordinary range
+bounds. The second keeps the equality predicates and moves the date and
+cursor comparisons into the scalar checks under `$expr`. This allowed an
+ordered scan with unbounded time and ID index ranges in this fixture.
+The third uses that scan on page one and ordinary bounds thereafter.
+
+| Predicate          | Blocking sorts | First page keys | Last page keys | All keys |
+| ------------------ | -------------: | --------------: | -------------: | -------: |
+| Range              |             14 |             114 |              8 |      764 |
+| Ordered scan       |              0 |              24 |            117 |      975 |
+| Ordered first page |             13 |              24 |              8 |      674 |
+
+Each variant returned the same 96 IDs across 14 pages, including ties.
+A valid report one timestamp unit before the lower bound stayed excluded.
+Prefer the ordered first page for further measurement. The ordered scan
+revisited earlier keys on later pages. Removing every sort increased
+total work by this metric. Results depend on key distribution, multikey
+paths, page depth and planner version. This experiment installs no
+additional index beyond the original isolated candidates.

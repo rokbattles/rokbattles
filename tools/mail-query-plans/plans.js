@@ -26,6 +26,9 @@ for (let i = 0; i < 8192; i++) {
     if (i % 3 === 0) delete mail.body.content.ResCollectCrystal;
     if (i % 3 === 1) mail.body.content.ResCollectCrystal = null;
     valid.push(mail);
+  } else if (i === 96) {
+    // An otherwise matching scalar timestamp just outside the lower bound.
+    mail.time = Long.fromNumber(start - 1);
   } else if (i < 512) {
     mail.receiver = "player_8";
   } else {
@@ -130,6 +133,10 @@ const expected = valid
   .sort((a, b) => Number(b.time) - Number(a.time) || a.id.localeCompare(b.id))
   .map((d) => d.id);
 const pageSize = 7;
+const hasSort = (stage) => {
+  if (!stage || typeof stage !== "object") return false;
+  return stage.stage === "SORT" || stage.stage === "sort" || Object.values(stage).some(hasSort);
+};
 for (const collection of [...mixed, partitions.get("Rss")]) {
   const query = (where) => collection.find(where, projection).sort(order);
   const full = query(filter).toArray();
@@ -144,10 +151,7 @@ for (const collection of [...mixed, partitions.get("Rss")]) {
     if (!page.length) break;
     paged.push(...page.map((d) => d.id));
     const last = page.at(-1);
-    where = {
-      ...filter,
-      $or: [{ time: { $lt: last.time } }, { time: last.time, id: { $gt: last.id } }],
-    };
+    where = boundedPage(last);
   }
   check.deepEqual(paged, expected);
   const stats = query(filter).explain("executionStats").executionStats;
@@ -164,7 +168,7 @@ for (const collection of [...mixed, partitions.get("Rss")]) {
     docs: stats.totalDocsExamined,
     keys: stats.totalKeysExamined,
     gatheringIndexBytes: storage.indexSizes.gathering ?? 0,
-    blockingSort: JSON.stringify(stats.executionStages).includes('"stage":"SORT"'),
+    blockingSort: hasSort(stats.executionStages),
   });
 }
 
@@ -182,3 +186,56 @@ printjson({
   unroutedProbes: partitions.size,
   mixedProbes: 1,
 });
+
+// The range on a multikey sort field caused a blocking sort. On the same
+// partial index, compare normal range bounds with evaluating the timestamp
+// and cursor after scanning the receiver and resource type in index order.
+function boundedPage(last) {
+  if (!last) return filter;
+  return {
+    ...filter,
+    $or: [{ time: { $lt: last.time } }, { time: last.time, id: { $gt: last.id } }],
+  };
+}
+
+function orderedPage(last) {
+  const { time, $expr, ...equalities } = filter;
+  const conditions = [...$expr.$and, { $gte: ["$time", time.$gte] }];
+  if (last) {
+    conditions.push({
+      $or: [
+        { $lt: ["$time", last.time] },
+        { $and: [{ $eq: ["$time", last.time] }, { $gt: ["$id", { $literal: last.id }] }] },
+      ],
+    });
+  }
+  return { ...equalities, $expr: { $and: conditions } };
+}
+
+function orderedFirstPage(last) {
+  return last ? boundedPage(last) : orderedPage();
+}
+
+for (const makePage of [boundedPage, orderedPage, orderedFirstPage]) {
+  const results = [];
+  const pages = [];
+  let last;
+  do {
+    const query = () => partial.find(makePage(last), projection).sort(order).limit(pageSize);
+    const stats = query().explain("executionStats").executionStats;
+    const page = query().toArray();
+    pages.push({ keys: stats.totalKeysExamined, sort: hasSort(stats.executionStages) });
+    results.push(...page.map((row) => row.id));
+    last = page.at(-1);
+    if (page.length < pageSize) break;
+  } while (results.length <= expected.length);
+  check.deepEqual(results, expected);
+  printjson({
+    query: makePage.name,
+    pages: pages.length,
+    blockingSorts: pages.filter((page) => page.sort).length,
+    firstPageKeys: pages[0].keys,
+    lastPageKeys: pages.at(-1).keys,
+    totalKeys: pages.reduce((sum, page) => sum + page.keys, 0),
+  });
+}
