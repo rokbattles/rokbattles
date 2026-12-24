@@ -1,12 +1,6 @@
 //! Processing loop and mail handling logic.
 
-use std::{
-    io::Read,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::io::Read;
 
 use futures::stream::TryStreamExt;
 use mongodb::bson::{Bson, DateTime, Document, oid::ObjectId};
@@ -48,7 +42,32 @@ struct ObservedVersion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProcessOutcome {
     Processed,
+    MarkedError,
     Stale,
+    Unresolved,
+}
+
+#[derive(Default, Debug)]
+struct BatchSummary {
+    processed: usize,
+    marked_error: usize,
+    stale: usize,
+    unresolved: usize,
+}
+
+impl BatchSummary {
+    fn record(&mut self, outcome: ProcessOutcome) {
+        match outcome {
+            ProcessOutcome::Processed => self.processed += 1,
+            ProcessOutcome::MarkedError => self.marked_error += 1,
+            ProcessOutcome::Stale => self.stale += 1,
+            ProcessOutcome::Unresolved => self.unresolved += 1,
+        }
+    }
+
+    fn made_progress(&self) -> bool {
+        self.processed > 0 || self.marked_error > 0
+    }
 }
 
 /// Run the processor loop forever.
@@ -56,13 +75,22 @@ pub async fn process_loop(storage: Storage, config: Config) -> Result<(), Proces
     let cpu_pool = CpuPool::new(config.cpu_concurrency);
     loop {
         match process_batch(&storage, &config, &cpu_pool).await {
-            Ok(0) => tokio::time::sleep(config.idle_sleep).await,
-            Ok(_) => {}
-            Err(error) => {
-                error!(error = %error, "processing batch failed");
-                tokio::time::sleep(config.idle_sleep).await;
+            Ok(summary) => {
+                if summary.made_progress() {
+                    info!(
+                        processed_count = summary.processed,
+                        marked_error_count = summary.marked_error,
+                        stale_count = summary.stale,
+                        unresolved_count = summary.unresolved,
+                        "finished mail batch"
+                    );
+                    continue;
+                }
+                debug!(?summary, "mail batch made no progress");
             }
+            Err(error) => error!(reason = error.category(), "fetching pending mails failed"),
         }
+        tokio::time::sleep(config.idle_sleep).await;
     }
 }
 
@@ -70,71 +98,53 @@ async fn process_batch(
     storage: &Storage,
     config: &Config,
     cpu_pool: &CpuPool,
-) -> Result<usize, ProcessorError> {
+) -> Result<BatchSummary, ProcessorError> {
     let cursor = storage.find_pending(config.batch_size).await?;
-    let processed = Arc::new(AtomicUsize::new(0));
+    let mut outcomes = cursor
+        .map_ok(|doc| async move { Ok(handle_document(storage, cpu_pool, doc).await) })
+        .try_buffer_unordered(config.concurrency);
 
-    cursor
-        .try_for_each_concurrent(config.concurrency, |doc| {
-            let storage = storage.clone();
-            let processed = Arc::clone(&processed);
-            async move {
-                let mail_id = doc
-                    .get_document("mail")
-                    .ok()
-                    .and_then(|mail| mail.get_str("id").ok())
-                    .map(str::to_string);
-                let raw_id = doc.get_object_id("_id").ok();
-                let observed = observed_version(&doc);
-                match process_document(&storage, cpu_pool, doc).await {
-                    Err(error) => {
-                        if should_mark_error(&error)
-                            && let Some(raw_id) = raw_id
-                        {
-                            if let Err(mark_error) = storage
-                                .mark_error(
-                                    &raw_id,
-                                    observed.checksum.as_ref(),
-                                    observed.size.as_ref(),
-                                    DateTime::now(),
-                                )
-                                .await
-                            {
-                                error!(
-                                    error = %error,
-                                    mark_error = %mark_error,
-                                    mail_id = mail_id.as_deref().unwrap_or("unknown"),
-                                    "processing mail failed and status update failed"
-                                );
-                            } else if let Some(mail_id) = mail_id {
-                                error!(error = %error, mail_id = %mail_id, "processing mail failed");
-                            } else {
-                                error!(error = %error, "processing mail failed");
-                            }
-                        } else if let Some(mail_id) = mail_id {
-                            error!(error = %error, mail_id = %mail_id, "processing mail failed");
-                        } else {
-                            error!(error = %error, "processing mail failed");
-                        }
-                    }
-                    Ok(ProcessOutcome::Processed) => {
-                        processed.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Ok(ProcessOutcome::Stale) => {}
-                }
-                Ok(())
-            }
-        })
-        .await?;
-
-    let processed_count = processed.load(Ordering::Relaxed);
-    if processed_count > 0 {
-        info!(processed_count, "processed mails");
-    } else {
-        debug!("no pending mails");
+    let mut summary = BatchSummary::default();
+    while let Some(outcome) = outcomes.try_next().await? {
+        summary.record(outcome);
     }
+    Ok(summary)
+}
 
-    Ok(processed_count)
+async fn handle_document(storage: &Storage, cpu_pool: &CpuPool, doc: Document) -> ProcessOutcome {
+    let raw_id = doc.get_object_id("_id").ok();
+    let observed = observed_version(&doc);
+    let error = match process_document(storage, cpu_pool, doc).await {
+        Ok(outcome) => return outcome,
+        Err(error) => error,
+    };
+
+    let reason = error.category();
+    if should_mark_error(&error)
+        && let Some(raw_id) = raw_id
+    {
+        return match storage
+            .mark_error(
+                &raw_id,
+                observed.checksum.as_ref(),
+                observed.size.as_ref(),
+                DateTime::now(),
+            )
+            .await
+        {
+            Ok(true) => {
+                error!(reason, "marked invalid mail as error");
+                ProcessOutcome::MarkedError
+            }
+            Ok(false) => ProcessOutcome::Stale,
+            Err(_) => {
+                error!(reason, "invalid mail status update failed");
+                ProcessOutcome::Unresolved
+            }
+        };
+    }
+    error!(reason, "mail processing failed without a status change");
+    ProcessOutcome::Unresolved
 }
 
 async fn process_document(
@@ -156,10 +166,10 @@ async fn process_document(
 
     let now = DateTime::now();
     if !storage.mark_processed(&prepared.id, &prepared.checksum, prepared.size, now).await? {
-        debug!(mail_id = %prepared.mail_id, "mail changed while it was being processed");
+        debug!("mail changed while it was being processed");
         return Ok(ProcessOutcome::Stale);
     }
-    debug!(mail_id = %prepared.mail_id, status = %prepared.status, mail_type = %prepared.mail_type, "processed mail");
+    debug!(status = %prepared.status, mail_type = %prepared.mail_type, "processed mail");
 
     Ok(ProcessOutcome::Processed)
 }
@@ -298,6 +308,34 @@ mod tests {
 
     use super::*;
     use crate::storage::STATUS_PENDING;
+
+    #[test]
+    fn failure_categories_omit_document_values_and_driver_details() {
+        let error = ProcessorError::UnsupportedCompression("private value".into());
+        assert_eq!(error.category(), "unsupported_compression");
+        let error = ProcessorError::Mongo(mongodb::error::Error::custom("private value"));
+        assert_eq!(error.category(), "mongodb");
+    }
+
+    #[test]
+    fn confirmed_error_updates_advance_the_queue_without_counting_as_processed() {
+        let mut summary = BatchSummary::default();
+        summary.record(ProcessOutcome::MarkedError);
+        assert!(summary.made_progress());
+        assert_eq!(summary.marked_error, 1);
+        assert_eq!(summary.processed, 0);
+    }
+
+    #[test]
+    fn empty_stale_and_unresolved_batches_back_off_until_a_write_succeeds() {
+        let mut summary = BatchSummary::default();
+        assert!(!summary.made_progress());
+        summary.record(ProcessOutcome::Stale);
+        summary.record(ProcessOutcome::Unresolved);
+        assert!(!summary.made_progress());
+        summary.record(ProcessOutcome::Processed);
+        assert!(summary.made_progress());
+    }
 
     #[test]
     fn classifies_kau_karuak_rewards_and_rejects_failures() {
