@@ -104,6 +104,26 @@ pub(super) struct BattleItem {
     pub latest_mail_id: String,
 }
 
+/// Drops NPC opponents and any summary that counted them, so totals are recomputed
+/// from the remaining battles. Returns `false` when no player opponent is left.
+pub(super) fn retain_player_opponents(report: &mut Document) -> bool {
+    let Ok(opponents) = report.get_array_mut("opponents") else { return false };
+    let original_count = opponents.len();
+
+    opponents.retain(|value| {
+        value
+            .as_document()
+            .is_some_and(|opponent| nested_i64(opponent, &["player_id"]).is_some_and(|id| id > 2))
+    });
+
+    let remaining = opponents.len();
+    if remaining != original_count {
+        report.remove("summary");
+    }
+
+    remaining > 0
+}
+
 pub(super) fn aggregate(reports: Vec<Document>) -> Vec<BattleItem> {
     let mut groups: FxHashMap<March, BattleItem> = FxHashMap::default();
     let mut seen = FxHashSet::default();
@@ -118,29 +138,17 @@ pub(super) fn aggregate(reports: Vec<Document>) -> Vec<BattleItem> {
             continue;
         }
 
-        let Ok(opponents) = report.get_array_mut("opponents") else { continue };
-        let original_opponent_count = opponents.len();
-
-        opponents.retain(|value| {
-            value.as_document().is_some_and(|opponent| {
-                nested_i64(opponent, &["player_id"]).is_some_and(|id| id > 2)
-            })
-        });
-
-        if opponents.is_empty() {
+        if !retain_player_opponents(&mut report) {
             continue;
         }
 
+        let Ok(opponents) = report.get_array("opponents") else { continue };
         let result = outcome(opponents.iter().filter_map(Bson::as_document).map(|opponent| {
             (
                 nested_i64(opponent, &["battle_results", "sender", "remaining"]),
                 nested_i64(opponent, &["battle_results", "opponent", "remaining"]),
             )
         }));
-
-        if opponents.len() != original_opponent_count {
-            report.remove("summary");
-        }
 
         let Some(row) = map_battle_list_document(&report) else { continue };
         let updated_at = row.mail_time / 1000;

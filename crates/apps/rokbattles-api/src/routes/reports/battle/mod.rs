@@ -8,7 +8,7 @@ use axum::{
 };
 use futures::StreamExt;
 use mongodb::{
-    bson::{Bson, doc},
+    bson::{Bson, Document, doc},
     options::{FindOneOptions, FindOptions, Hint},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,6 +30,7 @@ use crate::{
         reports::common::pagination::paginate_cursor_rows,
     },
     state::AppState,
+    time_utils::build_mail_time_match,
 };
 
 mod commander_skins;
@@ -66,6 +67,28 @@ pub(crate) async fn get_mine(
     params.insert("receiver".to_owned(), governor_id.to_string());
     let request = parse_reports_request(&params)?;
     Ok(Json(load_reports(&state, request).await?))
+}
+
+/// Matches the personal battle list within `[start_millis, end_millis)`.
+/// `kind` accepts the list's own values, so totals and lists agree on battle types.
+pub(crate) fn build_receiver_window_match(
+    receiver_id: i64,
+    kind: Option<&str>,
+    start_millis: i64,
+    end_millis: i64,
+) -> Result<Document, ApiError> {
+    let mut params = FxHashMap::from_iter([("receiver".to_owned(), receiver_id.to_string())]);
+    if let Some(kind) = kind {
+        params.insert("kind".to_owned(), kind.to_owned());
+    }
+    let request = parse_reports_request(&params)?;
+
+    Ok(doc! {
+        "$and": [
+            build_reports_match(&request),
+            build_mail_time_match(start_millis, end_millis),
+        ]
+    })
 }
 
 async fn load_reports(

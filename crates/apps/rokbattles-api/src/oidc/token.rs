@@ -762,6 +762,113 @@ mod tests {
         }
     }
 
+    async fn bearer_get(fixture: &Fixture, bearer: &str, path: &str, ip: &str) -> Response {
+        fixture
+            .call(
+                Method::GET,
+                path,
+                &[
+                    ("authorization", bearer),
+                    ("user-agent", &format!("ROKBattles/{}", fixture.id)),
+                    ("cf-connecting-ip", ip),
+                ],
+                String::new(),
+            )
+            .await
+    }
+
+    async fn bearer_for(fixture: &Fixture, scopes: &str) -> String {
+        let code = fixture.code(scopes).await;
+        let issued = fixture.exchange(&code, VERIFIER).await;
+        assert_eq!(issued.status(), StatusCode::OK);
+        format!("Bearer {}", claim(&body(issued).await, "access_token"))
+    }
+
+    #[tokio::test]
+    async fn overlay_reads_and_governor_data_reads_do_not_grant_each_other() {
+        let fixture = Fixture::new().await;
+        fixture.add_content_creator_role();
+        let overlay = bearer_for(&fixture, "openid governor.overlay:read").await;
+        let data = bearer_for(&fixture, "openid governor.data:read").await;
+
+        // Invalid governor IDs let the handlers respond without querying MongoDB.
+        for path in [
+            "/v1/me/governors/0/overlay",
+            "/v1/me/governors/0/overlay/battles",
+            "/v1/me/governors/0/overlay/pairings?from=1",
+        ] {
+            let allowed = bearer_get(&fixture, &overlay, path, "192.0.2.1").await;
+            assert_eq!(allowed.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(allowed.headers()[header::CACHE_CONTROL], "no-store");
+
+            let denied = bearer_get(&fixture, &data, path, "192.0.2.1").await;
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(body(denied).await, json!({ "error": "insufficient_scope" }));
+        }
+
+        let path = "/v1/me/governors/0/resources";
+        let denied = bearer_get(&fixture, &overlay, path, "192.0.2.1").await;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        // The browser routes that manage the overlay URL never accept app tokens.
+        let path = "/v1/governor/123/overlay";
+        let denied = bearer_get(&fixture, &overlay, path, "192.0.2.1").await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn overlay_battles_use_the_current_content_creator_role() {
+        let fixture = Fixture::new().await;
+        let bearer = bearer_for(&fixture, "openid governor.overlay:read").await;
+        // Make claim checks fail immediately without a MongoDB server.
+        fixture.state.reports_store.battle_collection().client().clone().shutdown().await;
+
+        let path = "/v1/me/governors/123/overlay/battles";
+        let denied = bearer_get(&fixture, &bearer, path, "192.0.2.1").await;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body(denied).await, json!({ "error": "insufficient-role" }));
+
+        // The same token passes the role check once the account gains the role.
+        fixture.add_content_creator_role();
+        let allowed = bearer_get(&fixture, &bearer, path, "192.0.2.1").await;
+        assert_eq!(allowed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn overlay_reads_have_their_own_budget_per_ip() {
+        let fixture =
+            Fixture::with_read_rate_limits(RateLimitMode::Cloudflare, 1, Duration::from_secs(60))
+                .await;
+        let bearer = bearer_for(&fixture, "openid governor.data:read governor.overlay:read").await;
+
+        for (path, expected) in [
+            ("/v1/me/governors/0/resources", StatusCode::BAD_REQUEST),
+            ("/v1/me/governors/0/overlay", StatusCode::BAD_REQUEST),
+            ("/v1/me/governors/0/overlay/pairings", StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            let response = bearer_get(&fixture, &bearer, path, "192.0.2.1").await;
+            assert_eq!(response.status(), expected, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn consent_warns_when_an_app_can_add_a_bind_and_read_its_overlay() {
+        let fixture = Fixture::new().await;
+        for (scopes, warns) in [
+            ("openid governor.overlay:read", false),
+            ("openid governor.binds:write", false),
+            ("openid governor.binds:write governor.data:read", true),
+            ("openid governor.binds:write governor.overlay:read", true),
+        ] {
+            let (review, cookie) = fixture.start(scopes).await;
+            let path = review.replacen("/oauth/consent", "/v1/auth/authorize/consent", 1);
+            let consent =
+                fixture.call(Method::GET, &path, &[("cookie", &cookie)], String::new()).await;
+            assert_eq!(consent.status(), StatusCode::OK, "{scopes}");
+            assert_eq!(body(consent).await["canAddAndRead"], warns, "{scopes}");
+        }
+    }
+
     #[tokio::test]
     async fn expired_access_can_refresh_but_replay_ends_access() {
         let fixture = Fixture::new().await;
