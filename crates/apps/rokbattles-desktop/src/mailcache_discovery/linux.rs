@@ -52,6 +52,8 @@ pub(super) fn discover() -> Discovery {
     discover_in(&locations)
 }
 
+const MAX_HINTS: usize = 128;
+
 #[derive(Default)]
 struct Hints {
     prefixes: BTreeSet<PathBuf>,
@@ -71,7 +73,7 @@ impl Hints {
         if !path.is_absolute() {
             return;
         }
-        if paths.len() >= 128 {
+        if paths.len() >= MAX_HINTS {
             search.incomplete = true;
             return;
         }
@@ -118,16 +120,8 @@ fn discover_in(locations: &Locations) -> Discovery {
 
         let root = prefix.join("drive_c");
 
-        // Never follow Wine's dosdevices/z: mapping, or a drive_c redirected to the host root.
-        match fs::symlink_metadata(&root) {
-            Ok(info) if info.is_dir() && !info.file_type().is_symlink() => {}
-            Ok(_) => continue,
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    standard.incomplete = true;
-                }
-                continue;
-            }
+        if !is_wine_drive(&root, &mut standard) {
+            continue;
         }
 
         if !seen.insert(path_identity_key(&root)) {
@@ -160,6 +154,19 @@ fn discover_in(locations: &Locations) -> Discovery {
 
     dedupe_results(&mut result);
     result
+}
+
+// Never follow Wine's dosdevices/z: mapping or a drive_c symlink to the host root.
+fn is_wine_drive(root: &Path, search: &mut Search) -> bool {
+    match fs::symlink_metadata(root) {
+        Ok(info) => info.is_dir(),
+        Err(error) => {
+            if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
+                search.incomplete = true;
+            }
+            false
+        }
+    }
 }
 
 fn collect_steam(locations: &Locations, search: &mut Search, hints: &mut Hints) {
@@ -211,7 +218,20 @@ fn collect_steam(locations: &Locations, search: &mut Search, hints: &mut Hints) 
         }
 
         for game in search.child_dirs(&library.join("steamapps/compatdata"), 1024) {
-            hints.prefix(game.join("pfx"), search);
+            // Empty compatdata entries otherwise consume the shared prefix limit
+            // before Lutris, Bottles and manual installations get a turn.
+            if hints.prefixes.len() >= MAX_HINTS
+                || !search.within_deadline()
+                || search.remaining_operations == 0
+            {
+                search.incomplete = true;
+                return;
+            }
+            search.remaining_operations -= 1;
+            let prefix = game.join("pfx");
+            if is_wine_drive(&prefix.join("drive_c"), search) {
+                hints.prefix(prefix, search);
+            }
         }
     }
 }
@@ -528,5 +548,20 @@ mod tests {
         assert!(read_metadata(&pipe, &mut search).is_none());
         assert!(read_metadata(&alias, &mut search).is_none());
         assert!(search.incomplete);
+    }
+
+    #[test]
+    fn empty_steam_compatdata_entries_do_not_crowd_out_other_launchers() {
+        let temp = tempfile::tempdir().expect("home");
+        let locations = locations(temp.path());
+        let compat = locations.data.join("Steam/steamapps/compatdata");
+        for id in 0..128 {
+            fs::create_dir_all(compat.join(id.to_string())).expect("empty game directory");
+        }
+        let cache = mailcache(&locations.data.join("bottles/bottles/ROK"));
+
+        let result = discover_in(&locations);
+        assert_eq!(result.dirs, vec![cache]);
+        assert!(!result.incomplete);
     }
 }
