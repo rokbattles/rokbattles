@@ -34,8 +34,10 @@ From the repository root, run this to generate a temporary relay token for local
 RELAY_TOKEN="$(openssl rand -hex 32)" docker compose up --build site-ingress site-processor
 ```
 
-Only ingress requires a nonempty `RELAY_TOKEN`. To run the processor and its MongoDB
+In this Compose setup only ingress requires a nonempty `RELAY_TOKEN`. To run the processor and its MongoDB
 dependency alone, use `docker compose up --build site-processor`.
+
+The Rust API can also serve [both upload routes](crates/apps/rokbattles-api/UPLOADS.md) when explicitly enabled.
 
 ## License
 

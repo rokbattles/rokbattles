@@ -136,7 +136,7 @@ impl RateLimiter {
     }
 }
 
-fn cloudflare_ip(headers: &HeaderMap) -> Result<IpAddr, Rejection> {
+pub(crate) fn cloudflare_ip(headers: &HeaderMap) -> Result<IpAddr, Rejection> {
     let mut values = headers.get_all("cf-connecting-ip").iter();
     let value = values.next().ok_or(Rejection::InvalidIp)?;
 

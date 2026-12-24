@@ -50,9 +50,9 @@ pub(super) async fn upload(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
-    authorize_relay(&headers, &state.config.relay_token)?;
+    authorize_relay(&headers, &state.relay_token)?;
     let user_agent = extract_user_agent(&headers)?;
-    let batch = read_batch(&mut multipart).await?;
+    let batch = state.read(read_batch(&mut multipart)).await?;
     let mut results = Vec::with_capacity(batch.entries.len());
 
     for (index, entry) in batch.entries.into_iter().enumerate() {

@@ -4607,6 +4607,7 @@ dependencies = [
  "reqwest 0.12.28",
  "ring",
  "rokbattles-bson",
+ "rokbattles-ingress",
  "rustc-hash 2.1.4",
  "serde",
  "serde_json",

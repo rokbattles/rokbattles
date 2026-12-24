@@ -13,6 +13,7 @@ pub mod routes;
 pub mod state;
 pub(crate) mod time_utils;
 pub mod turnstile;
+pub mod uploads;
 
 use std::sync::Arc;
 
@@ -21,7 +22,16 @@ use axum::{Router, middleware};
 use crate::{rate_limit::RateLimitMode, state::AppState};
 
 pub fn build_router(state: Arc<AppState>, rate_limit_mode: RateLimitMode) -> Router {
+    build_router_with_uploads(state, rate_limit_mode, Router::new())
+}
+
+pub fn build_router_with_uploads(
+    state: Arc<AppState>,
+    rate_limit_mode: RateLimitMode,
+    uploads: Router,
+) -> Router {
     routes::router(rate_limit_mode)
-        .layer(middleware::from_fn(observability::observe_request))
         .with_state(state)
+        .merge(uploads)
+        .layer(middleware::from_fn(observability::observe_request))
 }
