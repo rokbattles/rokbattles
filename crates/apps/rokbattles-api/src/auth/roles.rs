@@ -76,6 +76,15 @@ impl<'de> Deserialize<'de> for Roles {
 }
 
 impl Roles {
+    /// Combine the billing source with permanent roles only when loading a session.
+    #[cfg(test)]
+    pub(crate) fn with_stripe_pro(mut self, granted: bool) -> Self {
+        if granted {
+            self.0.insert(Role::Premium);
+        }
+        self
+    }
+
     /// Returns `true` if the user has the given role.
     pub fn contains(&self, role: Role) -> bool {
         self.0.contains(&role)

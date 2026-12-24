@@ -614,11 +614,17 @@ struct UserDocument {
     email: String,
     #[serde(default)]
     roles: Roles,
+    #[cfg(test)]
+    #[serde(default, rename = "stripePro")]
+    stripe_pro: bool,
 }
 
 impl From<UserDocument> for UserRecord {
     fn from(value: UserDocument) -> Self {
-        Self { discord_id: value.discord_id, email: value.email, roles: value.roles }
+        let roles = value.roles;
+        #[cfg(test)]
+        let roles = roles.with_stripe_pro(value.stripe_pro);
+        Self { discord_id: value.discord_id, email: value.email, roles }
     }
 }
 
