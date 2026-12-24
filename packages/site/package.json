@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "next -H 0.0.0.0",
     "build": "next build",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "test:e2e": "playwright test",
     "typecheck": "next typegen && tsc --noEmit",
     "sync:legal": "sh ./scripts/sync-legal-docs.sh",
     "generate:datasets": "node ./scripts/generate-datasets.mjs",
@@ -30,6 +32,7 @@
   "devDependencies": {
     "@mdx-js/loader": "^3.1.1",
     "@mdx-js/react": "^3.1.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/typography": "^0.5.20",
     "@types/mdx": "^2.0.14",

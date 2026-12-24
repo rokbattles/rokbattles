@@ -24,6 +24,52 @@ We welcome contributions through GitHub issues and pull requests.
 3. [pnpm](https://pnpm.io)
 4. [MongoDB](https://www.mongodb.com/try/download/community)
 
+### Testing the Next.js site
+
+Run these commands from the repository root with Node.js 26 and the pinned pnpm.
+The site tests use synthetic inputs and need no backend, database, account or secrets.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm -F @rokbattles/site test
+# Run just one Node test file
+pnpm -F @rokbattles/site exec node --test tests/account-reports-source.test.mjs
+```
+
+For browser tests, start in a clean checkout without local environment files. Install
+Rust with rustup and run the following in a POSIX shell. The first build compiles
+WASM and downloads the pinned legal documents and fonts.
+
+```sh
+pnpm -F @rokbattles/site exec playwright install --only-shell chromium
+pnpm -F @rokbattles/site generate:wasm
+pnpm -F @rokbattles/site sync:legal
+pnpm -F @rokbattles/site generate:datasets
+API_URL=http://127.0.0.1:1 pnpm -F @rokbattles/site build
+pnpm -F @rokbattles/site test:e2e
+# Run just the navigation case
+pnpm -F @rokbattles/site test:e2e docs.spec.ts -g "return to the documentation overview"
+```
+
+On Linux, add `--with-deps` to the Chromium install if system libraries are missing.
+Playwright starts and stops the standalone production server on `127.0.0.1:3100`.
+Rebuild after site changes. Test-only edits can reuse the same build, as CI does.
+Failure traces stay in `packages/site/test-results/`.
+
+- Put pure logic in `packages/site/tests/*.test.mjs` using `node:test`. Import
+  TypeScript modules by relative path with the `.ts` extension. Node strips types
+  but does not resolve the site's `@/` alias or transform JSX.
+- Put browser flows and async Server Component checks in
+  `packages/site/tests/e2e/*.spec.ts`. Import `test` and `expect` from `./fixtures`.
+  Use role locators and wait for the destination URL and visible UI. The fixture
+  allows only local docs and static assets. Extend the allowed paths deliberately.
+- For a browser API request, register a specific `page.route` before navigation
+  and use `route.fulfill({ json: ... })` with synthetic data. Browser routes cannot
+  intercept server-side fetches. For those, start a local stub and point `API_URL`
+  at it during **both** build and server startup in `playwright.config.ts`.
+  Next embeds rewrites at build time. The default test commands use an unused
+  loopback port so a live API is never needed.
+
 ### Local mail services
 
 The ingress image needs a local protocol descriptor at

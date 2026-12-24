@@ -3,6 +3,8 @@ target
 *.iml
 node_modules
 .next
+packages/site/test-results/
+packages/site/playwright-report/
 **/gen/schemas
 dist
 .env*

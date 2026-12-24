@@ -29,7 +29,7 @@ Rust uses edition 2024, four-space indentation, and snake_case functions/modules
 
 ## Testing Guidelines
 
-Add behavior-focused Rust tests in `#[cfg(test)] mod tests`, using descriptive snake_case names and `#[test]` or `#[tokio::test]`. CI reports `cargo llvm-cov` coverage without a numeric minimum. Frontend packages have no test scripts; run affected builds and manually verify UI changes.
+Add behavior-focused Rust tests in `#[cfg(test)] mod tests`, using descriptive snake_case names and `#[test]` or `#[tokio::test]`. CI reports `cargo llvm-cov` coverage without a numeric minimum. Run site unit tests with `pnpm -F @rokbattles/site test`. For browser tests, follow the isolated build steps in README.md, then run `pnpm -F @rokbattles/site test:e2e`. Run affected builds and manually verify UI changes.
 
 ## Commit & Pull Request Guidelines
 
