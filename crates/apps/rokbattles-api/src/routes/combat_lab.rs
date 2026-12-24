@@ -587,10 +587,11 @@ struct Pairing {
 #[cfg(test)]
 mod tests {
     use axum::{
-        body::Body,
+        body::{Body, to_bytes},
         http::{Request, header},
         response::Response,
     };
+    use serde_json::json;
     use tower::ServiceExt;
 
     use super::*;
@@ -627,6 +628,8 @@ mod tests {
             None,
         ));
 
+        // Any database lookup fails immediately without depending on a server timeout.
+        client.shutdown().await;
         build_router(state, mode)
     }
 
@@ -676,6 +679,105 @@ mod tests {
         for uri in INVALID_REQUESTS {
             assert_eq!(request(&app, uri, None).await.status(), StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn rankings_distinguish_invalid_queries_from_storage_failures() {
+        let app = test_router(RateLimitMode::Local).await;
+        for suffix in ["", "/presoc"] {
+            for (query, status, error) in [
+                ("sort=unknown", StatusCode::BAD_REQUEST, "Invalid sort"),
+                ("sort=trade&direction=up", StatusCode::BAD_REQUEST, "Invalid direction"),
+                (
+                    "sort=trade&direction=asc",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal-server-error",
+                ),
+            ] {
+                let uri = format!("/v2/global/combat-lab/rankings{suffix}?{query}");
+                let response = request(&app, &uri, None).await;
+                assert_eq!(response.status(), status, "{uri}");
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                let body = to_bytes(response.into_body(), 1024).await.expect("error body");
+                let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON error");
+                assert_eq!(body, json!({ "error": error }), "{uri}");
+            }
+        }
+    }
+
+    #[test]
+    fn rankings_sort_by_requested_score_then_both_commander_ids() {
+        let check = |params: FxHashMap<String, String>, path: &str, direction: i32| {
+            let request = parse_rankings_request(&params).expect("rankings query");
+            let options = rankings_find_options(request);
+            // MongoDB applies sort keys in insertion order.
+            assert_eq!(
+                options.sort.expect("sort").into_iter().collect::<Vec<_>>(),
+                [
+                    (path.to_string(), Bson::Int32(direction)),
+                    ("primary_commander_id".into(), Bson::Int32(1)),
+                    ("secondary_commander_id".into(), Bson::Int32(1)),
+                ]
+            );
+            assert_eq!(options.projection.expect("projection").get_i32(path), Ok(1));
+        };
+        check(FxHashMap::default(), "drastc.overall", -1);
+        for category in ["damage", "rage", "assist", "sustainability", "trade", "consistency"] {
+            let params = FxHashMap::from_iter([
+                ("sort".into(), category.into()),
+                ("direction".into(), "asc".into()),
+            ]);
+            check(params, &format!("drastc.breakdown.{category}.score"), 1);
+        }
+    }
+
+    #[test]
+    fn rankings_preserve_cursor_order_and_report_the_latest_refresh() {
+        let ranking = |primary: i64, millis: i64| {
+            mongodb::bson::from_document::<RawCombatLabRankingDocument>(doc! {
+                "primary_commander_id": primary,
+                "secondary_commander_id": 7,
+                "refreshed_at": DateTime::from_millis(millis),
+                "drastc": {
+                    "overall": 7.5,
+                    "confidence": { "score": 8.0, "unique_governors": 12, "effective_governors": 9.5 },
+                    "breakdown": {
+                        "damage": { "score": 1.0 }, "rage": { "score": 2.0 },
+                        "assist": { "score": 3.0 }, "sustainability": { "score": 4.0 },
+                        "trade": { "score": 5.0 }, "consistency": { "score": 6.0 },
+                    },
+                },
+            }).expect("ranking document")
+        };
+        let response = CombatLabRankingsResponse::from(vec![
+            ranking(3, 1000),
+            ranking(1, 3000),
+            ranking(2, 2000),
+        ]);
+        let body = serde_json::to_value(response).expect("rankings JSON");
+        assert_eq!(body["refreshedAt"], "1970-01-01T00:00:03Z");
+        assert_eq!(
+            body["items"][0],
+            json!({
+                "primaryCommanderId": 3, "secondaryCommanderId": 7,
+                "drastc": {
+                    "overall": 7.5,
+                    "confidence": { "score": 8.0, "uniqueGovernors": 12, "effectiveGovernors": 9.5 },
+                    "breakdown": {
+                        "damage": 1.0, "rage": 2.0, "assist": 3.0,
+                        "sustainability": 4.0, "trade": 5.0, "consistency": 6.0,
+                    },
+                },
+            })
+        );
+        assert_eq!(body["items"][1]["primaryCommanderId"], 1);
+        assert_eq!(body["items"][2]["primaryCommanderId"], 2);
+
+        let empty = CombatLabRankingsResponse::from(Vec::new());
+        assert_eq!(
+            serde_json::to_value(empty).expect("empty rankings"),
+            json!({"items": [], "refreshedAt": null})
+        );
     }
 
     fn compact_drastc(confidence: f64) -> Bson {
