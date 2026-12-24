@@ -9,14 +9,13 @@ import {
   levelOptions,
   resolveActiveLevels,
 } from "@/lib/loot-explorer/catalog";
-import { formatRange } from "@/lib/loot-explorer/format";
+import { formatNumber } from "@/lib/loot-explorer/format";
+import { FortTierCoverage } from "./fort-tier-coverage";
 import { LootExplorerFilters } from "./loot-explorer-filters";
 import { LootExplorerLayout } from "./loot-explorer-layout";
 import { LootExplorerStatus } from "./loot-explorer-status";
 import { LootExplorerSummary } from "./loot-explorer-summary";
 import { LootTable } from "./loot-table";
-
-const numberFormatter = new Intl.NumberFormat("en-US");
 
 export function FortExplorer({
   selectedType,
@@ -116,20 +115,18 @@ export function FortExplorer({
         {visibleItems.map((item) => (
           <section key={`${item.kind}:${item.level}`} className="space-y-5">
             <Subheading>{`${family.label} level ${item.level.toString()}`}</Subheading>
+            <FortTierCoverage item={item} />
             {item.rewardTiers.map((tier) => (
               <div key={tier.tier} className="space-y-3">
-                <div>
-                  <div className="font-medium text-sm/6 text-white">
-                    {`Reward Tier ${tier.tier.toString()}`}
-                  </div>
-                  <div className="text-sm/6 text-zinc-400">
-                    {`This reward tier has been seen ${
-                      Math.abs(tier.results) === 1
-                        ? `${numberFormatter.format(tier.results)} time`
-                        : `${numberFormatter.format(tier.results)} times`
-                    }, requiring damage ${formatRange(tier.damagePercentage, "%", "n/a")}.`}
-                  </div>
-                </div>
+                <Subheading
+                  level={3}
+                  id={`reward-tier-${tier.tier}`}
+                  tabIndex={-1}
+                  className="scroll-mt-6"
+                >
+                  Reward Tier {tier.tier} · {formatNumber(tier.results)}{" "}
+                  {tier.results === 1 ? "result" : "results"}
+                </Subheading>
                 <LootTable loot={tier.loot} />
               </div>
             ))}
