@@ -4625,6 +4625,7 @@ name = "rokbattles-bson"
 version = "1.9.8"
 dependencies = [
  "mongodb",
+ "serde_json",
 ]
 
 [[package]]

@@ -7,8 +7,12 @@ version.workspace = true
 [lib]
 doctest = false
 
+[features]
+rss-preview = ["dep:serde_json"]
+
 [dependencies]
 mongodb.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [lints]
 workspace = true

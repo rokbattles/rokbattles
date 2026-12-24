@@ -55,6 +55,9 @@
 
 use mongodb::bson::{Bson, Document};
 
+#[cfg(feature = "rss-preview")]
+pub mod rss_preview;
+
 /// Borrows the value at a nonempty path of literal field names.
 ///
 /// Returns `None` for an empty path, a missing key, or a non-document
