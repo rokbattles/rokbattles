@@ -185,8 +185,9 @@ async fn run_watcher(
 
         let now = Instant::now();
         let now_ms = now_epoch_ms();
-        refresh_watched_dirs(&mut state, now, &read_dirs, &log);
-        sync_fs_watches(&log, fs_watcher.as_mut(), &mut watched_dirs, &state.dirs);
+        if refresh_watched_dirs(&mut state, now, &read_dirs, &log) {
+            sync_fs_watches(&log, fs_watcher.as_mut(), &mut watched_dirs, &state.dirs);
+        }
 
         if rescan_requested.swap(false, Ordering::Relaxed) {
             request_reconciliation(&mut state, now);
