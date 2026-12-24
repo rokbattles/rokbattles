@@ -108,7 +108,59 @@ fn insert_status_for_mail_type(mail_type: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    async fn unavailable_storage() -> Storage {
+        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1")
+            .await
+            .expect("construct fixture client");
+        let storage = Storage::new(client.database("unused"));
+        // Derived handles fail immediately, independent of server selection or network timing.
+        client.shutdown().await;
+        storage
+    }
+
+    #[tokio::test]
+    async fn empty_reconstructed_mail_reports_a_decode_failure() {
+        let storage = unavailable_storage().await;
+        let error = store_reconstructed(&storage, &[], "41", "ROKBattles/test (Relay)")
+            .await
+            .expect_err("empty mail");
+        assert!(matches!(error, ApiError::DecodeFailed(_)));
+        assert!(error.to_string().starts_with("decode failed: "));
+    }
+
+    #[tokio::test]
+    async fn reconstructed_mail_validates_identity_and_type_before_duplicate_lookup() {
+        let storage = unavailable_storage().await;
+        for (mail, expected) in [
+            (json!({"type": "Battle"}), "missing mail id"),
+            (json!({"type": "Battle", "id": "42"}), "reconstructed mail id mismatch"),
+            (json!({"id": "41"}), "missing mail type"),
+        ] {
+            let bytes = rokbattles_mail_codec::encode(&mail).expect("encode mail");
+            let error = store_reconstructed(&storage, &bytes, "41", "ROKBattles/test (Relay)")
+                .await
+                .expect_err("invalid reconstructed mail");
+            assert!(matches!(error, ApiError::BadRequest(_)), "{mail}: {error}");
+            assert_eq!(error.to_string(), expected, "{mail}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reconstructed_mail_reports_lookup_failure_instead_of_skipping() {
+        let storage = unavailable_storage().await;
+        let mail = json!({"type": "Battle", "id": "41", "time": 100, "receiver": "player_1"});
+        let bytes = rokbattles_mail_codec::encode(&mail).expect("encode mail");
+        let error = store_reconstructed(&storage, &bytes, "41", "ROKBattles/test (Relay)")
+            .await
+            .expect_err("duplicate lookup failed");
+        assert!(matches!(error, ApiError::Database));
+        // This display text is the relay's per-entry error.
+        assert_eq!(error.to_string(), "database error");
+    }
 
     #[test]
     fn status_mapping_marks_supported_processor_types_processable() {
