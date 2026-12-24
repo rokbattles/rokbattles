@@ -291,6 +291,8 @@ fn extract_mail_type(root: &Value) -> Result<MailType, ProcessorError> {
 
 #[cfg(test)]
 mod tests {
+    mod migration;
+
     use std::io::Cursor;
 
     use mongodb::bson::{Binary, doc, oid::ObjectId, spec::BinarySubtype};
