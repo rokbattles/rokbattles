@@ -12,7 +12,7 @@ use self::{
     aggregate::aggregate_performance,
     detail::{aggregate_detail, aggregate_matchups},
     query::{parse_pairing_request, parse_pairings_request},
-    store::{fetch_pairings_mails, fetch_pairings_overview},
+    store::{PairingView, fetch_pairings_mails, fetch_pairings_overview},
     types::{PairingMatchupsResponse, PairingsRange, PairingsResponse},
 };
 use crate::{
@@ -68,15 +68,7 @@ pub async fn get_detail(
 
     ensure_governor_claim_for_user(&state, &session.user.discord_id, governor_id).await?;
 
-    let mails = fetch_pairings_mails(
-        &state,
-        governor_id,
-        &request.range,
-        Some((request.primary_commander_id, request.secondary_commander_id)),
-        &request.exclude_activities,
-        &request.exclude_battles,
-    )
-    .await?;
+    let mails = fetch_pairings_mails(&state, governor_id, &request, PairingView::Detail).await?;
 
     let response = aggregate_detail(
         &mails,
@@ -102,15 +94,7 @@ pub async fn get_matchups(
 
     ensure_governor_claim_for_user(&state, &session.user.discord_id, governor_id).await?;
 
-    let mails = fetch_pairings_mails(
-        &state,
-        governor_id,
-        &request.range,
-        Some((request.primary_commander_id, request.secondary_commander_id)),
-        &request.exclude_activities,
-        &request.exclude_battles,
-    )
-    .await?;
+    let mails = fetch_pairings_mails(&state, governor_id, &request, PairingView::Matchups).await?;
 
     let items = aggregate_matchups(
         &mails,
@@ -139,15 +123,8 @@ pub async fn get_performance(
 
     ensure_governor_claim_for_user(&state, &session.user.discord_id, governor_id).await?;
 
-    let mails = fetch_pairings_mails(
-        &state,
-        governor_id,
-        &request.range,
-        Some((request.primary_commander_id, request.secondary_commander_id)),
-        &request.exclude_activities,
-        &request.exclude_battles,
-    )
-    .await?;
+    let mails =
+        fetch_pairings_mails(&state, governor_id, &request, PairingView::Performance).await?;
 
     let response = aggregate_performance(
         &mails,
