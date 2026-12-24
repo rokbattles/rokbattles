@@ -69,6 +69,8 @@ fn compress_raw_mail(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    mod census;
+
     use super::*;
     use crate::mail::metadata::extract_metadata;
 
