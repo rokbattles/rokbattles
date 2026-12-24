@@ -29,34 +29,35 @@ Its projection includes the blob, algorithm, checksum, size, mail ID, status
 and ObjectId. After verifying the source, it upserts into a per-type collection
 keyed by `metadata.mail_id` with source checksum and size. Successful raw
 updates set processedAt, updatedAt and status, guarded by source version and
-queue state. A sibling field would be invisible to this projection.
+queue state.
 
-## Full-root experiment
+## Direct BSON in a separate collection
 
-The census compares final raw envelopes and the same envelopes with a
-top-level `decoded` document, including ObjectId, a fixed synthetic user agent
-and successful status growth where applicable. It checks a BSON wire round
-trip against the decoded value. It separately counts excluded samples
-(including unsupported types, unsafe keys, excessive nesting, unsigned overflow
-and conversion failures). Over-limit documents count toward the totals and
-are flagged separately.
+The target is the decoded JSON object itself. For example the resource value
+is at `body.content.ResValue` and the public identifier stays at `id`.
+MongoDB supplies its own internal `_id`. Keep migration state outside this
+collection. The target contains no added wrapper, source metadata or blob.
 
-At b8e8cc4 the 160 samples used 10,834,140 original bytes and 959,752 compressed
-bytes. All round-tripped. No document exceeded 16 MiB.
+The census compares existing final envelopes (fixed user agent, generated
+ObjectId, successful status growth where applicable) with BSON encoded from
+the decoded root plus the size of a generated ObjectId element. It checks
+decoded value parity through a wire round trip, distinct string IDs, nesting
+and integer bounds. It counts exclusions and flags oversized documents
+separately. An exclusion or oversized document blocks a lossless migration.
 
-| Sample group | Count | Raw BSON bytes | With decoded root | Largest combined |
+At b8e8cc4 all 160 samples had unique nonempty string IDs and round-tripped.
+The 10,834,140 original bytes occupied 959,752 bytes after zstd compression
+of each file. No individual document exceeded 16 MiB.
+
+| Sample group | Count | Current BSON bytes | Direct BSON bytes | Largest direct |
 | --- | ---: | ---: | ---: | ---: |
-| All | 160 | 1,016,484 | 10,201,639 | 3,819,332 |
-| Battle | 55 | 846,004 | 9,539,730 | 3,819,332 |
-| Rss | 6 | 5,234 | 9,547 | 1,653 |
+| All | 160 | 1,016,484 | 9,186,435 | 3,517,512 |
+| Battle | 55 | 846,004 | 8,694,166 | 3,517,512 |
+| Rss | 6 | 5,234 | 4,361 | 765 |
 
-These are logical bytes for the raw collection alone. They exclude processed
-copies, indexes, disk compression, replication and write traffic. Sample mix
-and sizes cannot establish a production bound.
-
-Avoid materializing every field. The full root would make names, free text
-and other unrelated data queryable. Prefer a versioned allowlist per use
-case and keep IDs as strings. Reject unsupported shapes and budget the whole
-document including future status updates before considering a candidate.
-Keep blob-only records readable. Stopping this experiment simply means
-omitting the ignored test. No writes, index changes or cleanup are needed.
+These logical sizes exclude processed copies, indexes, WiredTiger compression,
+replication and write traffic. They cannot predict the disk footprint with
+collection-level zstd or establish uniqueness across the actual dataset.
+Keep the original collection through reconciliation and rollback. Protect
+the new collection as sensitive and authorize and project reads narrowly.
+The census itself makes no database changes.

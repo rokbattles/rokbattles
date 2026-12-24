@@ -1,7 +1,7 @@
-//! Offline upper-cost comparison for embedding the entire decoded root.
+//! Offline comparison of current envelopes and a separate native collection.
 //! Only aggregate counts and byte lengths leave the measurement loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::{self, oid::ObjectId};
 use rokbattles_mail_registry::detect_mail_type;
@@ -15,20 +15,20 @@ struct Sizes {
     original: usize,
     compressed: usize,
     raw: usize,
-    inline: usize,
-    max_inline: usize,
+    native: usize,
+    max_native: usize,
     oversized: usize,
 }
 
 impl Sizes {
-    fn add(&mut self, original: usize, compressed: usize, raw: usize, inline: usize) {
+    fn add(&mut self, original: usize, compressed: usize, raw: usize, native: usize) {
         self.count += 1;
         self.original += original;
         self.compressed += compressed;
         self.raw += raw;
-        self.inline += inline;
-        self.max_inline = self.max_inline.max(inline);
-        self.oversized += usize::from(inline > 16 * 1024 * 1024);
+        self.native += native;
+        self.max_native = self.max_native.max(native);
+        self.oversized += usize::from(native > 16 * 1024 * 1024);
     }
 
     fn print(&self, category: &str) {
@@ -38,15 +38,14 @@ impl Sizes {
             self.original,
             self.compressed,
             self.raw,
-            self.inline,
-            self.max_inline,
+            self.native,
+            self.max_native,
             self.oversized
         );
     }
 }
 
-// Embedding under one new top-level key consumes a level. Exclude ambiguous
-// query paths and Extended JSON markers before invoking the BSON serializer.
+// A key containing a NUL byte cannot be a BSON cstring. Never rewrite keys.
 fn check_shape(value: &Value, depth: usize) -> Result<(), &'static str> {
     if (value.is_array() || value.is_object()) && depth > 100 {
         return Err("depth");
@@ -54,7 +53,7 @@ fn check_shape(value: &Value, depth: usize) -> Result<(), &'static str> {
     match value {
         Value::Object(fields) => {
             for (key, child) in fields {
-                if key.is_empty() || key.starts_with('$') || key.contains(['.', '\0']) {
+                if key.contains('\0') {
                     return Err("key");
                 }
                 check_shape(child, depth + 1)?;
@@ -83,6 +82,10 @@ fn raw_bson_census() {
     let mut groups = BTreeMap::<_, Sizes>::new();
     let mut rejected = BTreeMap::<_, usize>::new();
     let mut total = Sizes::default();
+    let mut ids = BTreeSet::new();
+    // Only the generated ObjectId element is added to the decoded document.
+    let generated_id = bson::to_vec(&doc! {"_id": ObjectId::new()}).unwrap().len()
+        - bson::to_vec(&doc! {}).unwrap().len();
     for path in &samples {
         let bytes = std::fs::read(path).expect("read repository sample");
         let Ok(decoded) = rokbattles_mail_codec::decode(&bytes) else {
@@ -97,11 +100,24 @@ fn raw_bson_census() {
             *rejected.entry("metadata").or_default() += 1;
             continue;
         };
-        if let Err(reason) = check_shape(&decoded, 2) {
+        if decoded.get("_id").is_some() {
+            *rejected.entry("reserved _id").or_default() += 1;
+            continue;
+        }
+        if decoded.get("id").and_then(Value::as_str) != Some(mail.id.as_str()) || mail.id.is_empty()
+        {
+            *rejected.entry("no string id").or_default() += 1;
+            continue;
+        }
+        if !ids.insert(mail.id.clone()) {
+            *rejected.entry("duplicate id").or_default() += 1;
+            continue;
+        }
+        if let Err(reason) = check_shape(&decoded, 1) {
             *rejected.entry(reason).or_default() += 1;
             continue;
         }
-        let Ok(native) = bson::to_document(&decoded) else {
+        let Ok(wire) = bson::to_vec(&decoded) else {
             *rejected.entry("encode").or_default() += 1;
             continue;
         };
@@ -126,22 +142,16 @@ fn raw_bson_census() {
             .expect("binary")
             .len();
         let raw = bson::to_vec(&envelope).expect("encode raw").len();
-        envelope.insert("decoded", native);
-        let Ok(inline) = bson::to_vec(&envelope) else {
-            *rejected.entry("wire encode").or_default() += 1;
-            continue;
-        };
-        let restored = bson::from_slice::<Document>(&inline).ok();
-        let root = restored.as_ref().and_then(|doc| doc.get_document("decoded").ok());
-        if root.and_then(|doc| serde_json::to_value(doc).ok()).as_ref() != Some(&decoded) {
+        let native = wire.len() + generated_id;
+        if bson::from_slice::<Value>(&wire).ok().as_ref() != Some(&decoded) {
             *rejected.entry("round trip").or_default() += 1;
             continue;
         }
-        groups.entry(kind.as_str()).or_default().add(bytes.len(), compressed, raw, inline.len());
-        total.add(bytes.len(), compressed, raw, inline.len());
+        groups.entry(kind.as_str()).or_default().add(bytes.len(), compressed, raw, native);
+        total.add(bytes.len(), compressed, raw, native);
     }
 
-    println!("category,count,original,zstd,raw,inline,max_inline,oversized");
+    println!("category,count,original,zstd,raw,native,max_native,oversized");
     for (category, sizes) in groups {
         sizes.print(category);
     }
