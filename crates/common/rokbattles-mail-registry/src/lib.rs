@@ -183,7 +183,28 @@ impl MailType {
     /// unknown label. Whitespace is not trimmed.
     #[must_use]
     pub fn from_label_ignore_ascii_case(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mail_type| mail_type.as_str().eq_ignore_ascii_case(value))
+        // Index by label length without maintaining a second list of categories.
+        // Each set bit identifies a position in ALL. New labels exceeding either
+        // bound fail at compile time, so the index cannot silently drop a category.
+        #[expect(clippy::indexing_slicing, reason = "indices checked during const evaluation")]
+        const CANDIDATES: [u32; 32] = {
+            let mut by_length = [0; 32];
+            let mut i = 0;
+            while i < MailType::ALL.len() {
+                by_length[MailType::ALL[i].as_str().len()] |= 1 << i;
+                i += 1;
+            }
+            by_length
+        };
+        let mut candidates = *CANDIDATES.get(value.len())?;
+        while candidates != 0 {
+            let category = *Self::ALL.get(candidates.trailing_zeros() as usize)?;
+            if category.as_str().eq_ignore_ascii_case(value) {
+                return Some(category);
+            }
+            candidates &= candidates - 1;
+        }
+        None
     }
 
     /// Returns the canonical label accepted by [`Self::from_label`].
@@ -191,7 +212,7 @@ impl MailType {
     /// System and Alliance subcategories use registry labels rather than the
     /// broad `System` or `Alliance` labels present in game mail.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Battle => "Battle",
             Self::DuelBattle2 => "DuelBattle2",
@@ -495,6 +516,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn indexed_lookup_matches_registry_order_and_ascii_case_rules() {
+        let lookup = MailType::from_label_ignore_ascii_case;
+        for category in MailType::ALL {
+            let label = category.as_str();
+            assert_eq!(lookup(label), Some(category));
+            assert_eq!(lookup(&label.to_ascii_lowercase()), Some(category));
+            assert_eq!(lookup(&label.to_ascii_uppercase()), Some(category));
+            assert_eq!(lookup(&format!(" {label}")), None);
+        }
+        for unknown in ["", "System", "Alliance", "Battlé", "BattleX", &"x".repeat(1024)] {
+            assert_eq!(lookup(unknown), None);
+        }
+    }
 
     #[test]
     fn detects_system_bundle_mail_for_any_sub_param() {
