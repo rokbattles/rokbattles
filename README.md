@@ -37,6 +37,21 @@ RELAY_TOKEN="$(openssl rand -hex 32)" docker compose up --build site-ingress sit
 Only ingress requires a nonempty `RELAY_TOKEN`. To run the processor and its MongoDB
 dependency alone, use `docker compose up --build site-processor`.
 
+### Compare site bundles locally
+
+After preparing the site assets in each checkout (see [AGENTS.md](./AGENTS.md)),
+run `pnpm -F @rokbattles/site build --analyze` in each. With Python 3.9+ and
+Node installed, compare the two output directories from the repository root.
+
+```sh
+sh packages/site/scripts/compare-next-builds.sh ../base/packages/site/.next packages/site/.next > report.md
+```
+
+The report shows route additions and removals, analyzer changes of at least
+1 KiB, and estimated initial JavaScript gzip changes of at least 1 KiB for
+prerendered routes measured in both builds. An unchanged comparison succeeds
+with an empty report and a message on stderr.
+
 ## License
 
 Except where noted, ROK Battles LLC licenses the code in this revision under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](./LICENSE) for the full license text.
