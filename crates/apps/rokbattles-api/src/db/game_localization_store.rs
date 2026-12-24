@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
 
-use futures::TryStreamExt;
 use mongodb::{
     Collection, IndexModel,
-    bson::{Bson, Document, doc},
+    bson::{Bson, Document, RawBsonRef, RawDocument, doc},
     options::IndexOptions,
 };
 
@@ -76,7 +75,7 @@ impl GameLocalizationStore {
         let mut projection = doc! { "_id": 0, "key": 1 };
         projection.insert(&value_path, 1);
         let key_values = keys.iter().cloned().map(Bson::String).collect::<Vec<_>>();
-        let cursor = self
+        let mut cursor = self
             .localizations
             .find(doc! {
                 "version": version,
@@ -84,14 +83,17 @@ impl GameLocalizationStore {
             })
             .projection(projection)
             .await?;
-        let documents: Vec<Document> = cursor.try_collect().await?;
-
-        documents.into_iter().map(|document| map_translation(document, language)).collect()
+        // Read the two projected strings while their cursor batch is alive.
+        let mut translations = Vec::new();
+        while cursor.advance().await? {
+            translations.push(map_translation(cursor.current(), language)?);
+        }
+        Ok(translations)
     }
 }
 
 fn map_translation(
-    document: Document,
+    document: &RawDocument,
     language: &str,
 ) -> Result<GameTranslation, GameLocalizationStoreError> {
     let key = document
@@ -101,9 +103,12 @@ fn map_translation(
     let values = document
         .get_document("values")
         .map_err(|error| GameLocalizationStoreError::InvalidDocument(error.to_string()))?;
-    let value = match values.get(language) {
-        Some(Bson::String(value)) => Some(value.clone()),
-        Some(Bson::Null) | None => None,
+    let value = values
+        .get(language)
+        .map_err(|error| GameLocalizationStoreError::InvalidDocument(error.to_string()))?;
+    let value = match value {
+        Some(RawBsonRef::String(value)) => Some(value.to_owned()),
+        Some(RawBsonRef::Null) | None => None,
         Some(value) => {
             return Err(GameLocalizationStoreError::InvalidDocument(format!(
                 "{key}.{language} must be a string or null, got {value:?}"
@@ -116,16 +121,18 @@ fn map_translation(
 
 #[cfg(test)]
 mod tests {
+    use mongodb::bson::rawdoc;
+
     use super::*;
 
     #[test]
     fn map_translation_reads_requested_language() {
-        let document = doc! {
+        let document = rawdoc! {
             "key": "LC_HERO_NAME_1",
             "values": { "en": "Julius Caesar", "ja": "ユリウス・カエサル" },
         };
 
-        let translation = map_translation(document, "ja").expect("document should be valid");
+        let translation = map_translation(&document, "ja").expect("document should be valid");
 
         assert_eq!(
             translation,
@@ -138,13 +145,29 @@ mod tests {
 
     #[test]
     fn map_translation_preserves_null_value() {
-        let document = doc! {
+        let document = rawdoc! {
             "key": "LC_HERO_NAME_MISSING",
-            "values": { "en": Bson::Null },
+            "values": { "en": null },
         };
 
-        let translation = map_translation(document, "en").expect("document should be valid");
+        let translation = map_translation(&document, "en").expect("document should be valid");
 
         assert_eq!(translation.value, None);
+    }
+
+    #[test]
+    fn missing_language_is_null_but_malformed_values_are_rejected() {
+        let document = rawdoc! { "key": "K", "values": { "en": "English" } };
+        assert_eq!(map_translation(&document, "ja").expect("missing language").value, None);
+        for invalid in [
+            rawdoc! { "values": { "en": "missing key" } },
+            rawdoc! { "key": "K" },
+            rawdoc! { "key": "K", "values": { "en": 3 } },
+        ] {
+            assert!(matches!(
+                map_translation(&invalid, "en"),
+                Err(GameLocalizationStoreError::InvalidDocument(_))
+            ));
+        }
     }
 }
