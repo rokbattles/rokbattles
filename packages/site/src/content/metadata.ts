@@ -33,23 +33,25 @@ export const installationDocs = [
   },
 ];
 
-export const legalDocuments = [
-  {
-    id: "terms-of-service",
-    title: "Terms of Service",
-    description: "The rules and conditions for using ROK Battles and its services.",
-    icon: FileText,
-  },
-  {
-    id: "privacy-policy",
-    title: "Privacy Policy",
-    description: "How ROK Battles collects, uses, and protects personal data.",
-    icon: ShieldCheck,
-  },
-  {
-    id: "cookie-policy",
-    title: "Cookie Policy",
-    description: "How ROK Battles uses cookies and similar technologies.",
-    icon: Cookie,
-  },
-];
+export const termsOfService = {
+  id: "terms-of-service",
+  title: "Terms of Service",
+  description: "The rules and conditions for using ROK Battles and its services.",
+  icon: FileText,
+};
+
+export const privacyPolicy = {
+  id: "privacy-policy",
+  title: "Privacy Policy",
+  description: "How ROK Battles collects, uses, and protects personal data.",
+  icon: ShieldCheck,
+};
+
+export const cookiePolicy = {
+  id: "cookie-policy",
+  title: "Cookie Policy",
+  description: "How ROK Battles uses cookies and similar technologies.",
+  icon: Cookie,
+};
+
+export const legalDocuments = [termsOfService, privacyPolicy, cookiePolicy];
