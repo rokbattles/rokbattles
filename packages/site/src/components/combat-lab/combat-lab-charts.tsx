@@ -19,53 +19,31 @@ import { Subheading } from "@/components/ui/heading";
 import { Text } from "@/components/ui/text";
 import { getArmamentInfo } from "@/hooks/use-armament-name";
 import { getEquipmentName } from "@/hooks/use-equipment-name";
-import { getFormationName } from "@/hooks/use-formation-name";
 import type {
   CombatLabPreviewAccessoryPairings,
   CombatLabPreviewArmamentSlot,
   CombatLabPreviewEquipmentSlot,
-  CombatLabPreviewFormationUsagePoint,
   CombatLabPreviewRangeKey,
   CombatLabPreviewTrend,
 } from "@/lib/combat-lab/preview-types";
 import { calculateTradePercentage } from "@/lib/combat-lab/trade-percentage";
 import { toRomanNumeral } from "@/lib/equipment";
+import { ChartTooltip } from "./chart-tooltip";
+import {
+  DAY_MS,
+  dateFormatter,
+  decimalFormatter,
+  numberOrZero,
+  trendBucketDays,
+} from "./chart-values";
 
-const dateFormatter2 = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
-const compactNumberFormatter = new Intl.NumberFormat("en-US", {
+const compactFormatter = new Intl.NumberFormat("en-US", {
   notation: "compact",
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-const scoreFormatter = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-const integerFormatter2 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const integerFormatter = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
-const DAY_MS = 24 * 60 * 60 * 1_000;
-const formationColors = [
-  "#0891b2",
-  "#2563eb",
-  "#7c3aed",
-  "#e11d48",
-  "#059669",
-  "#d97706",
-  "#9333ea",
-  "#db2777",
-  "#65a30d",
-  "#ea580c",
-  "#4f46e5",
-  "#0d9488",
-  "#ca8a04",
-  "#c026d3",
-  "#0284c7",
-  "#16a34a",
-] as const;
 const equipmentColors = ["#2563eb", "#7c3aed", "#0891b2", "#059669", "#d97706"] as const;
 const iconicColors = ["#a1a1aa", "#2563eb", "#0891b2", "#7c3aed", "#d97706", "#e11d48"] as const;
 
@@ -96,10 +74,6 @@ function formatCount(
     : integerFormatter.format(Math.round(value));
 }
 
-function numberOrZero(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
 export function CombatLabCharts({
   rangeKey,
   trends,
@@ -107,9 +81,6 @@ export function CombatLabCharts({
   rangeKey: CombatLabPreviewRangeKey;
   trends: CombatLabPreviewTrend[];
 }) {
-  const compactFormatter = createCompactFormatter();
-  const decimalFormatter = createDecimalFormatter();
-  const integerFormatter = createIntegerFormatter();
   const metricOptions = [
     { key: "dps", label: "Damage dealt", color: "#2563eb" },
     { key: "sps", label: "Severely wounded inflicted", color: "#7c3aed" },
@@ -205,7 +176,6 @@ export function CombatLabCharts({
           </ResponsiveContainer>
         </div>
       </article>
-
       <article className="min-w-0 overflow-hidden rounded-md border border-white/10 bg-zinc-900">
         <div className="border-b px-5 py-4 border-white/10">
           <Subheading level={3}>Battle tempo</Subheading>
@@ -271,7 +241,6 @@ export function CombatLabCharts({
           </ResponsiveContainer>
         </div>
       </article>
-
       <article
         aria-labelledby="trade-percentage-chart-title"
         className="min-w-0 overflow-hidden rounded-md border xl:col-span-2 border-white/10 bg-zinc-900"
@@ -354,106 +323,6 @@ function EmptyChartCard({ className, title }: { className?: string; title: strin
   );
 }
 
-export function CombatLabFormationChart({
-  points,
-  rangeKey,
-}: {
-  points: CombatLabPreviewFormationUsagePoint[];
-  rangeKey: CombatLabPreviewRangeKey;
-}) {
-  const decimalFormatter = createDecimalFormatter();
-  const { chartData, series } = useMemo(
-    () => aggregateFormationUsage(points, rangeKey, (id) => `Formation ${id.toString()}`),
-    [points, rangeKey]
-  );
-  const seriesByKey = useMemo(
-    () => new Map(series.map((formation) => [formation.dataKey, formation.name])),
-    [series]
-  );
-
-  if (chartData.length === 0 || series.length === 0) {
-    return (
-      <article className="min-w-0 rounded-md border p-5 xl:col-span-2 border-white/10 bg-zinc-900 sm:p-6">
-        <Subheading level={3} className="!text-lg/7">
-          Formation
-        </Subheading>
-        <Subheading level={4} className="mt-3">
-          Formation usage
-        </Subheading>
-        <CombatLabEmptyState className="mt-3 min-h-72 sm:min-h-80" />
-      </article>
-    );
-  }
-
-  return (
-    <article className="min-w-0 rounded-md border p-5 xl:col-span-2 border-white/10 bg-zinc-900 sm:p-6">
-      <Subheading level={3} className="!text-lg/7">
-        Formation
-      </Subheading>
-      <div className="mt-3">
-        <Subheading level={4}>Formation usage</Subheading>
-        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium">
-          {series.map((formation) => (
-            <span key={formation.id} className="inline-flex items-center gap-1.5 text-zinc-300">
-              <span className="size-2 rounded-full" style={{ backgroundColor: formation.color }} />
-              {formation.name}
-            </span>
-          ))}
-        </div>
-        <div className="mt-2 h-80 sm:h-96">
-          <ResponsiveContainer minWidth={0}>
-            <LineChart data={chartData} margin={{ top: 4, right: 4, bottom: 4, left: 4 }}>
-              <CartesianGrid
-                stroke="rgba(113,113,122,.18)"
-                strokeDasharray="3 5"
-                vertical={false}
-              />
-              <XAxis
-                axisLine={false}
-                dataKey="date"
-                minTickGap={42}
-                tick={{ fill: "#71717a", fontSize: 11 }}
-                tickLine={false}
-              />
-              <YAxis
-                axisLine={false}
-                domain={[0, 100]}
-                tick={{ fill: "#71717a", fontSize: 11 }}
-                tickFormatter={(value) => `${Number(value).toFixed(0)}%`}
-                tickLine={false}
-                width={46}
-              />
-              <RechartsTooltip
-                content={(props) => (
-                  <ChartTooltip
-                    {...props}
-                    formatName={(dataKey) =>
-                      seriesByKey.get(String(dataKey)) ?? "Unknown formation"
-                    }
-                    formatValue={(value) => `${decimalFormatter.format(value)}%`}
-                  />
-                )}
-              />
-              {series.map((formation) => (
-                <Line
-                  key={formation.id}
-                  dataKey={formation.dataKey}
-                  dot={false}
-                  isAnimationActive={false}
-                  name={formation.name}
-                  stroke={formation.color}
-                  strokeWidth={formation.id === 2 ? 2.75 : 1.75}
-                  type="monotone"
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-    </article>
-  );
-}
-
 export function CombatLabArmamentChart({
   rangeKey,
   slot,
@@ -461,7 +330,6 @@ export function CombatLabArmamentChart({
   rangeKey: CombatLabPreviewRangeKey;
   slot: CombatLabPreviewArmamentSlot;
 }) {
-  const decimalFormatter = createDecimalFormatter();
   const inscriptionOptions = useMemo(
     () =>
       [
@@ -555,7 +423,6 @@ export function CombatLabArmamentChart({
           </ResponsiveContainer>
         </div>
       </div>
-
       <div>
         <Subheading level={4}>Buff rolls</Subheading>
         <div className="mt-3 flex gap-1 overflow-x-auto rounded-lg p-1 bg-white/5">
@@ -642,9 +509,6 @@ export function CombatLabEquipmentChart({
   rangeKey: CombatLabPreviewRangeKey;
   slot: CombatLabPreviewEquipmentSlot;
 }) {
-  const compactFormatter = createCompactFormatter();
-  const decimalFormatter = createDecimalFormatter();
-  const integerFormatter = createIntegerFormatter();
   const { chartData, iconicData, series, specialTalentData, totals } = useMemo(
     () =>
       aggregateEquipmentUsage(slot, rangeKey, {
@@ -743,7 +607,6 @@ export function CombatLabEquipmentChart({
           </ResponsiveContainer>
         </div>
       </div>
-
       <div className={`grid gap-6 ${slot.slot === 7 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
         <CombatLabDonut
           ariaLabel="Iconic level distribution among legendary equipment"
@@ -842,47 +705,6 @@ function ChartLegend({ color, label }: { color: string; label: string }) {
   );
 }
 
-function ChartTooltip({
-  active,
-  formatName,
-  formatValue,
-  label,
-  payload,
-}: TooltipContentProps & {
-  formatName: (dataKey: unknown) => string;
-  formatValue: (value: number) => string;
-}) {
-  if (!(active && payload.length > 0)) {
-    return null;
-  }
-
-  return (
-    <div
-      className="min-w-32 rounded-md border px-3 py-2 text-xs border-white/10 bg-zinc-900 text-white"
-      data-chart-tooltip=""
-    >
-      <div className="mb-1.5 text-zinc-400">{label}</div>
-      <div className="space-y-1">
-        {payload.map((entry) => (
-          <div
-            key={`${entry.graphicalItemId}-${String(entry.dataKey)}`}
-            className="flex items-center justify-between gap-4"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="size-2 rounded-full"
-                style={{ backgroundColor: entry.color ?? entry.stroke }}
-              />
-              {formatName(entry.dataKey)}
-            </span>
-            <span className="font-medium tabular-nums">{formatValue(Number(entry.value))}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 type AggregatedTrend = CombatLabPreviewTrend & { date: string; tradePercentage: number };
 
 function aggregateTrends(
@@ -916,7 +738,6 @@ function aggregateTrends(
     });
   }
 
-  const dateFormatter = trendDateFormatter();
   return Array.from(grouped.values())
     .sort((a, b) => a.bucketStartMs - b.bucketStartMs)
     .map((point) => ({
@@ -924,77 +745,6 @@ function aggregateTrends(
       date: dateFormatter.format(point.bucketStartMs),
       tradePercentage: calculateTradePercentage(point.killPointsGained, point.killPointsLost),
     }));
-}
-
-type FormationChartSeries = {
-  id: number;
-  dataKey: string;
-  name: string;
-  color: string;
-};
-
-type FormationChartBucket = {
-  bucketStartMs: number;
-  sampleSize: number;
-  counts: Map<number, number>;
-};
-
-type FormationChartData = Record<string, number | string> & {
-  bucketStartMs: number;
-  date: string;
-};
-
-function aggregateFormationUsage(
-  points: CombatLabPreviewFormationUsagePoint[],
-  rangeKey: CombatLabPreviewRangeKey,
-  fallbackName: (id: number) => string
-): { chartData: FormationChartData[]; series: FormationChartSeries[] } {
-  const bucketMs = trendBucketDays(rangeKey) * DAY_MS;
-  const grouped = new Map<number, FormationChartBucket>();
-  const totals = new Map<number, number>();
-
-  for (const point of points) {
-    const bucketStartMs = Math.floor(point.bucketStartMs / bucketMs) * bucketMs;
-    const bucket = grouped.get(bucketStartMs) ?? {
-      bucketStartMs,
-      sampleSize: 0,
-      counts: new Map<number, number>(),
-    };
-    bucket.sampleSize += numberOrZero(point.sampleSize);
-    for (const formation of Array.isArray(point.formations) ? point.formations : []) {
-      const count = numberOrZero(formation.count);
-      bucket.counts.set(formation.id, (bucket.counts.get(formation.id) ?? 0) + count);
-      totals.set(formation.id, (totals.get(formation.id) ?? 0) + count);
-    }
-    grouped.set(bucketStartMs, bucket);
-  }
-
-  const series = Array.from(totals)
-    .sort((left, right) => right[1] - left[1] || left[0] - right[0])
-    .map(([id]) => ({
-      id,
-      dataKey: `formation-${id}`,
-      name: getFormationName(id) ?? fallbackName(id),
-      color: formationColors[(id - 1) % formationColors.length],
-    }));
-  const dateFormatter = trendDateFormatter();
-  const chartData = Array.from(grouped.values())
-    .sort((left, right) => left.bucketStartMs - right.bucketStartMs)
-    .map((bucket) => {
-      const row: FormationChartData = {
-        bucketStartMs: bucket.bucketStartMs,
-        date: dateFormatter.format(bucket.bucketStartMs),
-      };
-      for (const formation of series) {
-        row[formation.dataKey] =
-          bucket.sampleSize > 0
-            ? ((bucket.counts.get(formation.id) ?? 0) / bucket.sampleSize) * 100
-            : 0;
-      }
-      return row;
-    });
-
-  return { chartData, series };
 }
 
 type ArmamentBuffAggregate = {
@@ -1096,7 +846,6 @@ function aggregateArmamentUsage(
   const inscriptionSeries = inscriptionOptions.filter(
     (option) => (inscriptionTotals.get(option.key) ?? 0) > 0
   );
-  const dateFormatter = trendDateFormatter();
   const chartData = Array.from(grouped.values())
     .sort((left, right) => left.bucketStartMs - right.bucketStartMs)
     .map((bucket): ArmamentChartData => {
@@ -1253,7 +1002,6 @@ function aggregateEquipmentUsage(
     });
   }
 
-  const dateFormatter = trendDateFormatter();
   const chartData = Array.from(grouped.values())
     .sort((left, right) => left.bucketStartMs - right.bucketStartMs)
     .map((bucket): EquipmentChartData => {
@@ -1312,24 +1060,4 @@ function aggregateEquipmentUsage(
 
 function formatArmamentValue(value: number, decimalFormatter: Intl.NumberFormat, isPercent = true) {
   return isPercent ? `${decimalFormatter.format(value * 100)}%` : decimalFormatter.format(value);
-}
-
-function trendBucketDays(rangeKey: CombatLabPreviewRangeKey) {
-  return rangeKey === "1y" ? 14 : rangeKey === "6m" ? 7 : 1;
-}
-
-function trendDateFormatter() {
-  return dateFormatter2;
-}
-
-function createCompactFormatter() {
-  return compactNumberFormatter;
-}
-
-function createDecimalFormatter() {
-  return scoreFormatter;
-}
-
-function createIntegerFormatter() {
-  return integerFormatter2;
 }

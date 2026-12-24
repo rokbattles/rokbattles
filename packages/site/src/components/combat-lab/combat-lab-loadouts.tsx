@@ -21,7 +21,7 @@ const CombatLabSkills = dynamic(
 
 const CombatLabFormationChart = dynamic(
   () =>
-    import("@/components/combat-lab/combat-lab-charts").then(
+    import("@/components/combat-lab/combat-lab-formation-chart").then(
       (module) => module.CombatLabFormationChart
     ),
   {
@@ -125,7 +125,6 @@ export function CombatLabLoadouts({
       <Heading id="loadouts-title" level={2} className="mb-4">
         Build breakdown
       </Heading>
-
       <div className="grid gap-5 xl:grid-cols-2">
         <CombatLabSkills
           primaryCommanderName={primaryCommanderName}
