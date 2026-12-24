@@ -270,16 +270,17 @@ impl DescriptorMessage {
         name: &str,
         field_type: FieldType,
     ) -> Result<&DescriptorField, ArtifactError> {
-        let fields = self
-            .fields
-            .iter()
-            .filter(|field| field.name.eq_ignore_ascii_case(name))
-            .collect::<Vec<_>>();
-        let [field] = fields.as_slice() else {
+        let mut fields = self.fields.iter().filter(|field| field.name.eq_ignore_ascii_case(name));
+        let (Some(field), None) = (fields.next(), fields.next()) else {
             return Err(ArtifactError::Invalid(
                 "required descriptor field is missing or duplicated",
             ));
         };
+        // Only carriers and MailEntity build a MessageShape. Other messages
+        // also need unambiguous numbers for the fields retained at startup.
+        if self.fields.iter().filter(|other| other.number == field.number).nth(1).is_some() {
+            return Err(ArtifactError::Invalid("descriptor field number is duplicated"));
+        }
         if field.field_type != field_type.code() {
             return Err(ArtifactError::Invalid("descriptor field has an incompatible type"));
         }
