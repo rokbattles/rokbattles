@@ -5,6 +5,9 @@
     python3 crates/apps/rokbattles-api/benches/loopback.py target/server/rokbattles-api
 
 Append --large-sheet to isolate the 8,192-row query and report peak API RSS.
+Use --combat-lab pairing or --combat-lab rankings to isolate a Combat Lab route.
+For these cases, capture one untimed request in the temporary MongoDB profiler
+and report its query plans and response sizes before the timed runs.
 Only generated fixtures are used. A temporary standalone mongod and a fresh API
 process are launched on loopback. Times include the HTTP client and scheduling.
 Process CPU includes driver CPU. Mongo read time sums server operation latencies
@@ -13,6 +16,7 @@ driver/network wait. Compare multiple runs on an otherwise idle host.
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import math
@@ -27,6 +31,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from statistics import median
 
+import combat_lab
 from pymongo import MongoClient
 
 HOST = "127.0.0.1"
@@ -92,29 +97,52 @@ def measure(client, api, address, path, expected, count):
             conn.close()
 
     conn = http.client.HTTPConnection(HOST, address, timeout=10)
-    conn.request("GET", path)
-    reference = conn.getresponse().read()
-    conn.close()
-    if json.loads(reference) != expected:
+    profile = path.startswith(combat_lab.ROOT)
+    if profile:
+        client.bench.command("profile", 2)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        reference = response.read()
+    finally:
+        conn.close()
+        if profile:
+            client.bench.command("profile", 0)
+    if profile:
+        combat_lab.explain(client.bench)
+        print(
+            "HTTP body bytes",
+            len(reference),
+            "SHA256",
+            hashlib.sha256(reference).hexdigest(),
+        )
+    body = json.loads(reference)
+    if response.status != 200 or not (
+        expected(body) if callable(expected) else body == expected
+    ):
         raise RuntimeError("fixture response mismatch")
 
     print(path.split("?")[0], "workers", WORKERS, "requests/run", WORKERS * count)
+    mongo_pid = client.admin.command("serverStatus")["pid"]
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(worker, [10] * WORKERS))
         for _ in range(5):
             db_start = read_us(client)
+            mongo_start = cpu_ms(mongo_pid)
             cpu_start = cpu_ms(api.pid)
             start = time.perf_counter()
             results = list(pool.map(worker, [count] * WORKERS))
             elapsed = time.perf_counter() - start
             cpu = cpu_ms(api.pid) - cpu_start
+            mongo_cpu = cpu_ms(mongo_pid) - mongo_start
             db = read_us(client) - db_start
             times = sorted(t for batch in results for t in batch)
             n = len(times)
             print(
                 f"{n / elapsed:.1f} req/s  p50 {median(times):.3f} ms  "
                 f"p95 {times[math.ceil(0.95 * n) - 1]:.3f} ms  "
-                f"CPU {cpu / n:.3f} ms/req  Mongo reads {db / 1000 / n:.3f} ms/req"
+                f"API CPU {cpu / n:.3f} ms/req  Mongo CPU {mongo_cpu / n:.3f} ms/req  "
+                f"Mongo reads {db / 1000 / n:.3f} ms/req"
             )
 
 
@@ -153,7 +181,9 @@ def run(binary, client, db_port, cases):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
-    parser.add_argument("--large-sheet", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--large-sheet", action="store_true")
+    group.add_argument("--combat-lab", choices=["pairing", "rankings"])
     args = parser.parse_args()
     if (Path(__file__).resolve().parents[1] / ".env").exists():
         sys.exit("Supply one API binary and use a clean checkout without an API .env")
@@ -196,5 +226,12 @@ if __name__ == "__main__":
             if status["pid"] != mongo.pid:
                 raise RuntimeError("unexpected database process")
             print("MongoDB", status["version"])
-            seed(client.bench, rows)
+            if args.combat_lab:
+                fixture = {
+                    "pairing": combat_lab.pairing,
+                    "rankings": combat_lab.rankings,
+                }
+                cases = [fixture[args.combat_lab](client.bench)]
+            else:
+                seed(client.bench, rows)
             run(args.binary, client, db_port, cases)
