@@ -36,7 +36,7 @@ const TITLE_HEIGHT: f64 = 48.0;
 const FOOTER_HEIGHT: f64 = 34.0;
 const EDGE: f64 = 8.0;
 const BORDER: f64 = 1.0;
-const APP_URL: &str = "https://rokbattles.com/";
+pub(crate) const APP_URL: &str = "https://rokbattles.com/";
 const APP_INIT: &str = include_str!("shell-init.js");
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]

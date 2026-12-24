@@ -60,6 +60,8 @@ pub(crate) struct AppConfig {
     pub(crate) auto_start: bool,
     #[serde(default)]
     pub(crate) start_in_tray: bool,
+    #[serde(default)]
+    pub(crate) discord_presence: bool,
 }
 
 impl Default for AppConfig {
@@ -71,6 +73,7 @@ impl Default for AppConfig {
             auto_update: default_auto_update(),
             auto_start: default_auto_start(),
             start_in_tray: false,
+            discord_presence: false,
         }
     }
 }
@@ -423,8 +426,24 @@ mod tests {
         assert!(config.auto_update);
         assert!(config.auto_start);
         assert!(!config.start_in_tray);
+        assert!(!config.discord_presence);
         assert_eq!(config.close_behavior, CloseBehavior::MinimizeToTray);
         assert!(config.dirs.is_none());
+    }
+
+    #[test]
+    fn discord_presence_requires_opt_in_and_remembers_changes() {
+        let dir = tempfile::tempdir().expect("settings directory");
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"auto_start":false}"#).expect("legacy settings");
+        let store = ConfigStore::new(path.clone());
+        assert!(!store.read(|_| {}).expect("legacy settings").discord_presence);
+        for enabled in [true, false] {
+            store.update(|config| config.discord_presence = enabled).expect("save preference");
+            let saved = ConfigStore::new(path.clone()).read(|_| {}).expect("restart");
+            assert_eq!(saved.discord_presence, enabled);
+            assert!(!saved.auto_start);
+        }
     }
 
     #[test]
