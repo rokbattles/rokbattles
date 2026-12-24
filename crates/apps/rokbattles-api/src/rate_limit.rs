@@ -20,6 +20,10 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+
+#[cfg(debug_assertions)]
+mod minute_stats;
+
 const MAX_CLIENTS: usize = 25_000;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -64,6 +68,8 @@ pub(crate) struct RateLimiter {
     refill_every: Duration,
     max_clients: usize,
     buckets: Mutex<Buckets>,
+    #[cfg(debug_assertions)]
+    stats: Option<minute_stats::MinuteStats>,
 }
 
 impl RateLimiter {
@@ -76,6 +82,8 @@ impl RateLimiter {
             burst,
             refill_every,
             max_clients: MAX_CLIENTS,
+            #[cfg(debug_assertions)]
+            stats: None,
             buckets: Mutex::new(Buckets {
                 clients: Default::default(),
                 next_cleanup: Instant::now() + CLEANUP_INTERVAL,
@@ -83,9 +91,20 @@ impl RateLimiter {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn with_minute_stats(mut self, group: &'static str) -> Self {
+        self.stats = minute_stats::MinuteStats::enabled(group);
+        self
+    }
+
     /// Consumes the budget for the Cloudflare client network.
     pub(crate) fn check_ip(&self, headers: &HeaderMap) -> Result<(), Rejection> {
-        self.check_at(headers, Instant::now())
+        let decision = self.check_at(headers, Instant::now());
+        #[cfg(debug_assertions)]
+        if let Some(stats) = &self.stats {
+            stats.observe(self.mode, &decision);
+        }
+        decision
     }
 
     fn check_at(&self, headers: &HeaderMap, now: Instant) -> Result<(), Rejection> {

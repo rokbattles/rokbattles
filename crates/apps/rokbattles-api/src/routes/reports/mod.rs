@@ -38,8 +38,11 @@ fn limited_routes<S: Clone + Send + Sync + 'static>(
     battle_detail: MethodRouter<S>,
     duel_detail: MethodRouter<S>,
 ) -> Router<S> {
-    let lists = Arc::new(RateLimiter::new(mode, LIST_BURST, LIST_REFILL));
-    let details = Arc::new(RateLimiter::new(mode, DETAIL_BURST, DETAIL_REFILL));
+    let lists = RateLimiter::new(mode, LIST_BURST, LIST_REFILL);
+    let details = RateLimiter::new(mode, DETAIL_BURST, DETAIL_REFILL);
+    #[cfg(debug_assertions)]
+    let (lists, details) = (lists.with_minute_stats("list"), details.with_minute_stats("detail"));
+    let (lists, details) = (Arc::new(lists), Arc::new(details));
 
     Router::new()
         .route("/reports/battle", battle_list)
