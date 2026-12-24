@@ -16,10 +16,17 @@ type ReportsListProps = {
   title: string;
   resultLabel: string;
   page: ReturnType<typeof useReportsPage>;
+  summary?: ReactNode;
   children: ReactNode;
 };
 
-export default function ReportsList({ title, resultLabel, page, children }: ReportsListProps) {
+export default function ReportsList({
+  title,
+  resultLabel,
+  page,
+  summary,
+  children,
+}: ReportsListProps) {
   const {
     data,
     loading,
@@ -44,6 +51,7 @@ export default function ReportsList({ title, resultLabel, page, children }: Repo
         arena={arena}
         loading={loading}
       />
+      {summary}
       <Table
         aria-busy={loading}
         inert={loading && data.length > 0}
