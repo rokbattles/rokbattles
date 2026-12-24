@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { fetchLootExplorerItems, type KaruakCeremonyLootDocument } from "@/lib/loot-explorer/api";
 import { findKaruakBoss, karuakBosses } from "@/lib/loot-explorer/catalog";
+import { KaruakItemComparison } from "./karuak-item-comparison";
 import { LootExplorerFilters } from "./loot-explorer-filters";
 import { LootExplorerLayout } from "./loot-explorer-layout";
 import { LootExplorerStatus } from "./loot-explorer-status";
@@ -77,6 +78,7 @@ export function KaruakCeremonyExplorerContent({
         generatedAt={item?.refreshedAt}
         items={[{ label: "Results", value: item?.totals.results ?? 0 }]}
       />
+      <KaruakItemComparison items={items} />
       <LootSlots slots={item?.slots} />
     </LootExplorerLayout>
   );
