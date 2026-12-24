@@ -10,6 +10,7 @@ import { Heading } from "@/components/ui/heading";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useOlympianArenaDuel } from "@/hooks/use-olympian-arena-duel";
 import { GovernorContext } from "@/providers/governor-context";
+import { DuelRoundIndex } from "./duel-round-index";
 
 export type DuelReportViewProps = {
   duelId: string;
@@ -43,6 +44,8 @@ export default function DuelReportView({ duelId, governorId }: DuelReportViewPro
   }, []);
 
   const entries = data?.items ?? [];
+
+  const showRounds = governorId == null && entries.length > 1;
 
   function handleShare() {
     if (!duelIdValue) {
@@ -82,8 +85,14 @@ export default function DuelReportView({ duelId, governorId }: DuelReportViewPro
         <ReportStatusMessage message="No reports were found for this duel." />
       ) : (
         <div className="space-y-12">
+          {showRounds ? <DuelRoundIndex entries={entries} /> : null}
           {entries.map((entry, index) => (
-            <div key={entry.metadata.mailId || `${duelIdValue ?? "duel"}-${index}`}>
+            <div
+              id={showRounds ? `duel-round-${index + 1}` : undefined}
+              tabIndex={showRounds ? -1 : undefined}
+              className="scroll-mt-6"
+              key={entry.metadata.mailId || `${duelIdValue ?? "duel"}-${index}`}
+            >
               <DuelReportEntryCard entry={entry} />
               {index < entries.length - 1 ? <Divider className="my-8" /> : null}
             </div>
