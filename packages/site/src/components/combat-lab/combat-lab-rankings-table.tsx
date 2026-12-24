@@ -13,6 +13,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { clampScore, scoreFormatter } from "@/lib/combat-lab/format";
+import { breakdownColumns } from "@/lib/combat-lab/ranking-columns";
 import type {
   CombatLabRanking,
   CombatLabRankingDirection,
@@ -22,19 +23,6 @@ import { type CombatLabSeason, combatLabPath } from "@/lib/combat-lab/season";
 import { getCommanderName } from "@/lib/commander";
 
 const overallColumn = { key: "overall", label: "DRASTC" } as const;
-const breakdownColumns: Array<{
-  key: Exclude<CombatLabRankingSort, "overall">;
-  label: string;
-  title: string;
-}> = [
-  { key: "damage", label: "D", title: "Damage" },
-  { key: "rage", label: "R", title: "Rage" },
-  { key: "assist", label: "A", title: "Assist" },
-  { key: "sustainability", label: "S", title: "Sustainability" },
-  { key: "trade", label: "T", title: "Trade" },
-  { key: "consistency", label: "C", title: "Consistency" },
-];
-
 type CombatLabRankingsTableProps = {
   season: CombatLabSeason;
   items: CombatLabRanking[];
