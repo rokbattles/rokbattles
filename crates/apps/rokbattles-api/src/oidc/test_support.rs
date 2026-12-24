@@ -185,6 +185,7 @@ impl AuthRepository for Auth {
 }
 
 struct Memory {
+    memberships: Mutex<Vec<ObjectId>>,
     registrations: Mutex<FxHashMap<ObjectId, String>>,
     account_exists: AtomicBool,
     requests: Mutex<FxHashMap<String, Request>>,
@@ -217,8 +218,11 @@ impl OidcRepository for Memory {
             .then(|| format!("subject-{user}")))
     }
 
-    async fn shared_governor_memberships(&self, _user: &str) -> MongoResult<Vec<ObjectId>> {
-        Ok(Vec::new())
+    async fn shared_governor_memberships(&self, user: &str) -> MongoResult<Vec<ObjectId>> {
+        if user != USER {
+            return Ok(Vec::new());
+        }
+        Ok(self.memberships.lock().expect("governor shares").clone())
     }
 
     async fn insert_request(&self, request: &Request) -> MongoResult<()> {
@@ -456,6 +460,7 @@ impl Fixture {
         });
         let app = ObjectId::new();
         let memory = Arc::new(Memory {
+            memberships: Mutex::default(),
             registrations: Mutex::new([(app, APP_OWNER.to_owned())].into_iter().collect()),
             account_exists: AtomicBool::new(true),
             requests: Mutex::default(),
@@ -494,6 +499,10 @@ impl Fixture {
         let state = Arc::new(state);
         let router = crate::build_router(state.clone(), RateLimitMode::Local);
         Self { router, state, auth, memory, id: app.to_hex() }
+    }
+
+    pub(super) fn set_memberships(&self, ids: Vec<ObjectId>) {
+        *self.memory.memberships.lock().expect("governor shares") = ids;
     }
 
     pub(super) fn register_app(&self, id: ObjectId) {

@@ -1025,6 +1025,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn governor_shares_are_bound_at_consent_even_after_token_rotation() {
+        async fn memberships(fixture: &Fixture, tokens: &Value) -> Vec<ObjectId> {
+            let mut headers = HeaderMap::new();
+            let bearer = format!("Bearer {}", claim(tokens, "access_token"));
+            let agent = format!("ROKBattles/{}", fixture.id);
+            headers.insert(header::AUTHORIZATION, bearer.parse().expect("bearer"));
+            headers.insert(header::USER_AGENT, agent.parse().expect("agent"));
+            authorize_access(&fixture.state, &headers)
+                .await
+                .expect("app access")
+                .shared_governor_memberships
+        }
+
+        let fixture = Fixture::new().await;
+        let original = ObjectId::new();
+        let replacement = ObjectId::new();
+        fixture.set_memberships(vec![original]);
+        let code = fixture.code("openid governor.data:read").await;
+
+        // Re-sharing a governor creates a different membership. Neither exchanging
+        // a pending code nor rotating its tokens should pick up the new share.
+        fixture.set_memberships(vec![replacement]);
+        let initial = body(fixture.exchange(&code, VERIFIER).await).await;
+        assert_eq!(memberships(&fixture, &initial).await, [original]);
+
+        let new_code = fixture.code("openid governor.data:read").await;
+        let fresh = body(fixture.exchange(&new_code, VERIFIER).await).await;
+        assert_eq!(memberships(&fixture, &fresh).await, [replacement]);
+
+        let rotated = fixture
+            .token(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", claim(&initial, "refresh_token")),
+            ])
+            .await;
+        assert_eq!(rotated.status(), StatusCode::OK);
+        assert_eq!(memberships(&fixture, &body(rotated).await).await, [original]);
+    }
+
+    #[tokio::test]
     async fn expanding_consent_does_not_widen_refresh_tokens_already_issued() {
         let fixture = Fixture::new().await;
         let code = fixture.code("openid").await;
