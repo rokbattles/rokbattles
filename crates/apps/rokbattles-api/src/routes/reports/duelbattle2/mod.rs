@@ -173,6 +173,9 @@ fn parse_duelbattle2_id(raw_id: &str) -> Result<i64, ApiError> {
 }
 
 #[cfg(test)]
+mod list_requests;
+
+#[cfg(test)]
 mod tests {
     use super::parse_duelbattle2_id;
 
