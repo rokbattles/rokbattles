@@ -101,12 +101,26 @@ async fn status(
     if user.get_bool("stripeReview").unwrap_or(false) {
         status = "review";
     }
-    let resume = user
-        .get_document("stripeCheckout")
-        .ok()
-        .filter(|attempt| attempt.get_i64("expires").is_ok_and(|expires| expires > now()))
-        .and_then(|attempt| attempt.get_str("price").ok())
-        .map(|price| if price == state.monthly { "monthly" } else { "annual" });
+    let mut resume = None;
+    if status == "inactive" && !session.has_role(Role::Premium) {
+        match state.checkout_state(&user).await? {
+            CheckoutState::Available => {}
+            CheckoutState::Pending => status = "pending",
+            CheckoutState::Open => {
+                let price = user
+                    .get_document("stripeCheckout")
+                    .and_then(|a| a.get_str("price"))
+                    .map_err(|_error| UNAVAILABLE)?;
+                resume = Some(if price == state.monthly {
+                    "monthly"
+                } else if price == state.annual {
+                    "annual"
+                } else {
+                    return Err(UNAVAILABLE);
+                });
+            }
+        }
+    }
     Ok(Json(json!({"state":status,"pro":session.has_role(Role::Premium),
         "portal":user.contains_key("stripeCustomer"),"resume":resume})))
 }
@@ -175,7 +189,79 @@ async fn session(
     .map_err(|_error| UNAVAILABLE)?
 }
 
+#[derive(Debug, PartialEq)]
+enum CheckoutState {
+    Available,
+    Open,
+    Pending,
+}
+
+fn valid_session_id(id: &str) -> bool {
+    id.starts_with("cs_test_")
+        && (9..=255).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn classify(session: &Value, id: &str, customer: &str) -> Result<CheckoutState, StatusCode> {
+    if session["id"] != id
+        || session["customer"] != customer
+        || session["livemode"] != false
+        || session["mode"] != "subscription"
+    {
+        return Err(UNAVAILABLE);
+    }
+    let sub = &session["subscription"];
+    Ok(match session["status"].as_str() {
+        Some("open") => CheckoutState::Open,
+        Some("expired") => CheckoutState::Available,
+        Some("complete")
+            if sub["customer"] == customer
+                && sub["livemode"] == false
+                && matches!(sub["status"].as_str(), Some("canceled" | "incomplete_expired")) =>
+        {
+            CheckoutState::Available
+        }
+        // A completed Checkout might precede its webhook. It cannot prove access or be resumed.
+        _ => CheckoutState::Pending,
+    })
+}
+
 impl Billing {
+    async fn retrieve_checkout(
+        &self,
+        id: &str,
+        customer: &str,
+    ) -> Result<(CheckoutState, Value), StatusCode> {
+        if !valid_session_id(id) {
+            return Err(UNAVAILABLE);
+        }
+        let session = self
+            .call(&format!("checkout/sessions/{id}"), None, &[("expand[]", "subscription")])
+            .await?;
+        Ok((classify(&session, id, customer)?, session))
+    }
+
+    async fn checkout_state(&self, user: &Document) -> Result<CheckoutState, StatusCode> {
+        let Ok(attempt) = user.get_document("stripeCheckout") else {
+            return Ok(CheckoutState::Available);
+        };
+        if let Ok(id) = attempt.get_str("session") {
+            let customer = user.get_str("stripeCustomer").map_err(|_error| UNAVAILABLE)?;
+            let (state, _) = self.retrieve_checkout(id, customer).await?;
+            return Ok(state);
+        }
+        // A timeout may have left a reservation without a Session ID. Retry only its
+        // original key until the requested expiry and a clock-skew buffer have passed.
+        let expires = attempt.get_i64("expires").map_err(|_error| UNAVAILABLE)?;
+        Ok(if expires <= now() - 60 {
+            CheckoutState::Available
+        } else if expires <= now() {
+            CheckoutState::Pending
+        } else {
+            CheckoutState::Open
+        })
+    }
+
     async fn account(&self, session: &AuthenticatedSession) -> Result<Document, StatusCode> {
         self.users
             .find_one(doc! {"discordId":&session.user.discord_id})
@@ -224,21 +310,35 @@ impl Billing {
 
     async fn checkout(&self, user: &Document, price: &str) -> Result<Value, StatusCode> {
         let id = user.get_object_id("_id").map_err(|_error| UNAVAILABLE)?;
-        // Persist one attempt across tabs, API instances and timeouts. Its immutable
-        // expiry is also sent to Checkout, so a replacement cannot overlap it.
-        let attempt = doc! {"key":ObjectId::new(),"price":price,"expires":now()+3600};
-        let reserved = self.users.find_one_and_update(doc!{"_id":id,"$or":[
-            {"stripeCheckout":{"$exists":false}},{"stripeCheckout.expires":{"$lte":now()-60}}
-        ]},doc!{"$set":{"stripeCheckout":attempt}}).return_document(ReturnDocument::After)
-            .await.map_err(|_error| UNAVAILABLE)?;
-        let current = match reserved {
-            Some(account) => account,
-            None => self
-                .users
-                .find_one(doc! {"_id":id})
-                .await
-                .map_err(|_error| UNAVAILABLE)?
-                .ok_or(CONFLICT)?,
+        let current = match self.checkout_state(user).await? {
+            CheckoutState::Pending => return Err(CONFLICT),
+            CheckoutState::Open => user.clone(),
+            CheckoutState::Available => {
+                // Replace only the reservation whose terminal state we observed. A delayed
+                // response about an older subscription must not overwrite a newer Checkout.
+                let filter = if let Ok(prior) = user.get_document("stripeCheckout") {
+                    let key = prior.get_object_id("key").map_err(|_error| UNAVAILABLE)?;
+                    doc! {"_id":id,"stripeCheckout.key":key}
+                } else {
+                    doc! {"_id":id,"stripeCheckout":{"$exists":false}}
+                };
+                let attempt = doc! {"key":ObjectId::new(),"price":price,"expires":now()+3600};
+                let reserved = self
+                    .users
+                    .find_one_and_update(filter, doc! {"$set":{"stripeCheckout":attempt}})
+                    .return_document(ReturnDocument::After)
+                    .await
+                    .map_err(|_error| UNAVAILABLE)?;
+                match reserved {
+                    Some(account) => account,
+                    None => self
+                        .users
+                        .find_one(doc! {"_id":id})
+                        .await
+                        .map_err(|_error| UNAVAILABLE)?
+                        .ok_or(CONFLICT)?,
+                }
+            }
         };
         let attempt = current.get_document("stripeCheckout").map_err(|_error| CONFLICT)?;
         let expires = attempt.get_i64("expires").map_err(|_error| CONFLICT)?;
@@ -283,20 +383,52 @@ impl Billing {
         {
             return Err(CONFLICT);
         }
-        self.call(
-            "checkout/sessions",
-            Some(key),
-            &[
-                ("mode", "subscription"),
-                ("customer", &customer),
-                ("line_items[0][price]", price),
-                ("line_items[0][quantity]", "1"),
-                ("expires_at", &expires.to_string()),
-                ("success_url", &format!("{SITE}/account/settings?billing=return")),
-                ("cancel_url", &format!("{SITE}/account/settings")),
-            ],
-        )
-        .await
+        let session_id = if let Ok(session_id) = attempt.get_str("session") {
+            session_id.to_owned()
+        } else {
+            let response = self
+                .call(
+                    "checkout/sessions",
+                    Some(key),
+                    &[
+                        ("mode", "subscription"),
+                        ("customer", &customer),
+                        ("line_items[0][price]", price),
+                        ("line_items[0][quantity]", "1"),
+                        ("expires_at", &expires.to_string()),
+                        ("success_url", &format!("{SITE}/account/settings?billing=return")),
+                        ("cancel_url", &format!("{SITE}/account/settings")),
+                    ],
+                )
+                .await?;
+            let session_id =
+                response["id"].as_str().filter(|s| valid_session_id(s)).ok_or(UNAVAILABLE)?;
+            let filter = doc! {
+                "_id": id,
+                "stripeCheckout.key": key,
+                "stripeCustomer": &customer,
+                "$or": [
+                    {"stripeCheckout.session": {"$exists": false}},
+                    {"stripeCheckout.session": session_id},
+                ],
+            };
+            let linked = self
+                .users
+                .update_one(filter, doc! {"$set":{"stripeCheckout.session":session_id}})
+                .await
+                .map_err(|_error| UNAVAILABLE)?;
+            if linked.matched_count != 1 {
+                return Err(CONFLICT);
+            }
+            session_id.to_owned()
+        };
+        // Replaying a create key can return the original response long after completion.
+        // Return only a freshly retrieved open session, never the cached creation URL.
+        let (state, session) = self.retrieve_checkout(&session_id, &customer).await?;
+        if state != CheckoutState::Open {
+            return Err(CONFLICT);
+        }
+        Ok(session)
     }
 }
 
