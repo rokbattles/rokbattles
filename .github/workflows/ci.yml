@@ -49,6 +49,9 @@ jobs:
     name: Test TypeScript
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Next embeds API rewrites when building both sides of the bundle comparison.
+      API_URL: http://127.0.0.1:1
     defaults:
       run:
         shell: bash
@@ -74,6 +77,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Test site units
+        run: pnpm -F @rokbattles/site test
 
       - name: Install Rust for WASM
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -145,6 +151,12 @@ jobs:
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
           printf 'body=%s\n' "$(base64 -w 0 "$report")" >> "$GITHUB_OUTPUT"
+
+      - name: Install Chromium
+        run: pnpm -F @rokbattles/site exec playwright install --with-deps --only-shell chromium
+
+      - name: Test the built site
+        run: pnpm -F @rokbattles/site test:e2e
 
   bundle-comment:
     name: Update bundle report comment
