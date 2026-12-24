@@ -13,6 +13,7 @@ use axum::{
     routing::get,
 };
 use futures::{TryStream, TryStreamExt};
+use mongodb::bson::raw::RawArrayBuf;
 use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
@@ -20,7 +21,7 @@ use mongodb::{
 };
 use rokbattles_bson::{bson_to_f64, bson_to_i64};
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 
 use crate::{
     db::ReportsStore,
@@ -179,13 +180,14 @@ async fn pairing_response(
         .ok_or_else(|| ApiError::internal("invalid embedded armament dataset"))?;
 
     let cursor = collection
+        .clone_with_type::<PairingChunk>()
         .find(doc! {
             "k": { "$in": [1_i64, 2_i64] },
             "p": primary,
             "s": secondary,
             "g": generation,
         })
-        .projection(doc! { "_id": 0, "k": 1, "m": 1, "q": 1, "v": 1 })
+        .projection(doc! { "_id": 0, "k": 1, "v": 1 })
         .sort(doc! { "k": 1, "m": 1, "q": 1 })
         .await
         .map_err(internal_mongo)?;
@@ -345,34 +347,49 @@ fn rankings_projection() -> Document {
 
 #[derive(Debug, Default)]
 struct PairingChunks {
-    performance: Vec<Bson>,
-    loadouts: Vec<Bson>,
+    performance: ChunkValues,
+    loadouts: ChunkValues,
+}
+
+#[derive(Deserialize)]
+struct PairingChunk {
+    #[serde(rename = "k")]
+    kind: Bson,
+    #[serde(rename = "v")]
+    values: RawArrayBuf,
+}
+
+/// Keep the compact tuples in BSON until JSON encoding. Flatten only the
+/// outer chunk boundary, preserving the order and nesting of every row.
+#[derive(Debug, Default)]
+struct ChunkValues(Vec<RawArrayBuf>);
+
+impl Serialize for ChunkValues {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut rows = serializer.serialize_seq(None)?;
+        for chunk in &self.0 {
+            for row in chunk {
+                rows.serialize_element(&row.map_err(serde::ser::Error::custom)?)?;
+            }
+        }
+        rows.end()
+    }
 }
 
 impl PairingChunks {
-    /// Consume sorted cursor batches in order, moving each BSON array into the
-    /// response rather than retaining and cloning all intermediate documents.
     async fn from_stream<S>(mut chunks: S) -> Result<Self, ApiError>
     where
-        S: TryStream<Ok = Document, Error = mongodb::error::Error> + Unpin,
+        S: TryStream<Ok = PairingChunk, Error = mongodb::error::Error> + Unpin,
     {
         let mut result = Self::default();
-
-        while let Some(mut chunk) = chunks.try_next().await.map_err(internal_mongo)? {
-            let kind = direct_i64(&chunk, "k").ok_or_else(|| {
-                ApiError::internal("compact Combat Lab chunk is missing its kind")
-            })?;
-            let Some(Bson::Array(values)) = chunk.remove("v") else {
-                return Err(ApiError::internal("invalid compact Combat Lab chunk values"));
-            };
-
-            match kind {
-                1 => result.performance.extend(values),
-                2 => result.loadouts.extend(values),
-                _ => {}
+        while let Some(chunk) = chunks.try_next().await.map_err(internal_mongo)? {
+            match bson_to_i64(&chunk.kind) {
+                Some(1) => result.performance.0.push(chunk.values),
+                Some(2) => result.loadouts.0.push(chunk.values),
+                Some(_) => {}
+                None => return Err(ApiError::internal("invalid compact Combat Lab chunk kind")),
             }
         }
-
         Ok(result)
     }
 }
@@ -434,10 +451,6 @@ fn tuple_f64(values: &[Bson], index: usize) -> Result<f64, ApiError> {
         .get(index)
         .and_then(bson_to_f64)
         .ok_or_else(|| ApiError::internal(format!("compact tuple index {index} is not numeric")))
-}
-
-fn direct_i64(document: &Document, key: &str) -> Option<i64> {
-    document.get(key).and_then(bson_to_i64)
 }
 
 fn internal_mongo(error: mongodb::error::Error) -> ApiError {
@@ -550,8 +563,8 @@ struct CombatLabV2Response<'a> {
     pairing: Pairing,
     drastc: Option<DrastcScore>,
     summaries: Vec<Bson>,
-    performance: Vec<Bson>,
-    loadouts: Vec<Bson>,
+    performance: ChunkValues,
+    loadouts: ChunkValues,
     armament_maximums: &'a BTreeMap<i64, f64>,
 }
 
@@ -837,32 +850,43 @@ mod tests {
         assert_eq!(maximums.get(&10_002), Some(&0.02));
     }
 
+    fn chunk(document: Document) -> mongodb::error::Result<PairingChunk> {
+        let bytes = mongodb::bson::to_vec(&document).map_err(mongodb::error::Error::custom)?;
+        mongodb::bson::from_slice(&bytes).map_err(mongodb::error::Error::custom)
+    }
+
     #[tokio::test]
     async fn loadout_chunks_preserve_additive_inner_tuple_kinds_and_order() {
-        let skill_tuple = Bson::Array(vec![4_i64.into(), 1_000_i64.into(), 0_i64.into()]);
         let chunks = futures::stream::iter([
-            Ok(doc! { "k": 1_i64, "v": [42_i64] }),
-            Ok(doc! { "k": 1_i64, "v": [43_i64] }),
-            Ok(doc! { "k": 2_i64, "v": [skill_tuple.clone()] }),
-            Ok(doc! { "k": 2_i64, "v": [44_i64] }),
+            chunk(doc! { "k": 1_i64, "v": [42_i64] }),
+            chunk(doc! { "k": 1_i64, "v": [] }),
+            chunk(doc! { "k": 1_i64, "v": [43_i64] }),
+            chunk(doc! { "k": 2_i64, "v": [[4_i64, 1_000_i64, 0_i64, [1, 2.5]]] }),
+            chunk(doc! { "k": 2, "v": [44_i64] }),
         ]);
-
         let result = PairingChunks::from_stream(chunks).await.expect("valid chunks");
 
-        assert_eq!(result.performance, vec![Bson::Int64(42), Bson::Int64(43)]);
-        assert_eq!(result.loadouts, vec![skill_tuple, Bson::Int64(44)]);
+        assert_eq!(json!(result.performance), json!([42, 43]));
+        assert_eq!(json!(result.loadouts), json!([[4, 1000, 0, [1, 2.5]], 44]));
+        assert_eq!(json!(ChunkValues::default()), json!([]));
     }
 
     #[tokio::test]
     async fn chunk_stream_rejects_malformed_data_and_cursor_errors() {
-        for invalid in [doc! { "v": Bson::Array(Vec::new()) }, doc! { "k": 2_i64, "v": 1_i64 }] {
+        for invalid in [
+            doc! { "v": [] },
+            doc! { "k": "x", "v": [] },
+            doc! { "k": 2_i64, "v": 1_i64 },
+            doc! { "k": 2, "v": {} },
+            doc! { "k": 1, "v": null },
+        ] {
             let chunks =
-                futures::stream::iter([Ok(doc! { "k": 1_i64, "v": [42_i64] }), Ok(invalid)]);
+                futures::stream::iter([chunk(doc! { "k": 1_i64, "v": [42_i64] }), chunk(invalid)]);
             assert!(matches!(PairingChunks::from_stream(chunks).await, Err(ApiError::Internal(_))));
         }
 
         let chunks = futures::stream::iter([
-            Ok(doc! { "k": 1_i64, "v": [42_i64] }),
+            chunk(doc! { "k": 1_i64, "v": [42_i64] }),
             Err(mongodb::error::Error::custom("cursor interrupted")),
         ]);
         assert!(matches!(PairingChunks::from_stream(chunks).await, Err(ApiError::Internal(_))));
