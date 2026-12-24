@@ -2,14 +2,12 @@ import { cn } from "cn";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { MarketingFooter } from "@/components/(marketing)/footer";
 import { MarketingHeader } from "@/components/(marketing)/header";
 import { frame } from "@/components/(marketing)/ui/layout";
 
-// @next-codemod-ignore Cache Components adoption: this segment temporarily allows blocking.
-// Remove this opt-out after verifying the segment passes validation without it.
-// See: https://nextjs.org/docs/app/guides/migrating-to-cache-components
-export const instant = false;
+export const instant = true;
 
 const inter = Inter({
   subsets: ["latin"],
@@ -60,7 +58,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <MarketingHeader />
           <div className={cn(frame, "flex flex-1 flex-col")}>
             <main id="main" tabIndex={-1} className="flex flex-1 flex-col">
-              {children}
+              <Suspense fallback={<p role="status">Loading…</p>}>{children}</Suspense>
             </main>
             <MarketingFooter />
           </div>
