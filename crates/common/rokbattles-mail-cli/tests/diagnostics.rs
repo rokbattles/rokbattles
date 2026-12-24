@@ -120,3 +120,37 @@ fn failed_write_identifies_the_destination_and_preserves_the_input() {
     assert!(destination.is_dir());
     assert_eq!(fs::read(source).unwrap(), SIMPLE_MAIL);
 }
+
+#[test]
+fn summary_counts_only_completed_inputs_on_successful_runs() {
+    let input = tempfile::tempdir().unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_rokbattles-mail-cli"))
+            .arg(input.path())
+            .arg("--summary-json")
+            .output()
+            .unwrap()
+    };
+    fs::write(input.path().join("skip.json"), "{}").unwrap();
+    fs::create_dir(input.path().join("nested")).unwrap();
+    let empty = run();
+    assert!(empty.status.success(), "{empty:?}");
+    assert_eq!(empty.stdout, b"{\"decoded_files\":0}\n");
+
+    for name in ["a.mail", "b.mail"] {
+        fs::write(input.path().join(name), SIMPLE_MAIL).unwrap();
+    }
+    // Rerunning in place should leave the count unchanged.
+    for _ in 0..2 {
+        let output = run();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout, b"{\"decoded_files\":2}\n");
+    }
+
+    fs::write(input.path().join("c.mail"), []).unwrap();
+    let failed = run();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty());
+    assert!(!failed.stderr.is_empty());
+}
