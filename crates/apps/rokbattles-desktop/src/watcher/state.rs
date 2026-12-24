@@ -152,17 +152,20 @@ impl WatcherState {
         self.in_flight_ids.remove(upload_key(path));
     }
 
+    /// An unread reservation has no new signature, deadline or attempt count to persist.
+    pub(crate) fn defer_preparation(&mut self, path: &str) {
+        self.finish_attempt(path);
+
+        // Use the current record in case the directory was removed and added again.
+        if let Some(pending) = self.uploads.pending.get(path) {
+            self.ready.insert(schedule_key(pending));
+        }
+    }
+
     pub(crate) fn requeue_upload(&mut self, item: QueuedUpload) {
         self.finish_attempt(&item.path);
 
         if let Some(pending) = self.uploads.pending.get(&item.path) {
-            // The capture budget can defer a reserved source without reading it.
-            // Its durable row is still current, but it needs a new schedule entry.
-            if pending == &item {
-                self.schedule(&item);
-                return;
-            }
-
             let old = schedule_key(pending);
             self.ready.remove(&old);
             self.prepared_ready.remove(&old);
@@ -893,7 +896,7 @@ mod tests {
         state.flush(&db).expect("durable source");
 
         let deferred = state.next_preparation(1000).expect("reserved");
-        state.requeue_upload(deferred);
+        state.defer_preparation(&deferred.path);
         assert!(state.changes.is_empty());
         assert!(state.next_preparation(999).is_none());
         let retried = state.next_preparation(1000).expect("rescheduled");
