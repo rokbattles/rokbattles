@@ -37,6 +37,10 @@ RELAY_TOKEN="$(openssl rand -hex 32)" docker compose up --build site-ingress sit
 Only ingress requires a nonempty `RELAY_TOKEN`. To run the processor and its MongoDB
 dependency alone, use `docker compose up --build site-processor`.
 
+The local MongoDB service has no authentication configured. Host tools can connect
+at `127.0.0.1:4446`. Containers use `mongo:27017` on the Compose network.
+Run `node --test infra/compose.test.mjs` to verify the port mapping without starting services.
+
 ## License
 
 Except where noted, ROK Battles LLC licenses the code in this revision under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](./LICENSE) for the full license text.

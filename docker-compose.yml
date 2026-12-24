@@ -50,7 +50,7 @@ services:
       timeout: 5s
       retries: 5
     ports:
-      - "4446:27017"
+      - "127.0.0.1:4446:27017"
     volumes:
       - mongo-data:/data/db
     networks:
