@@ -61,3 +61,19 @@ collection-level zstd or establish uniqueness across the actual dataset.
 Keep the original collection through reconciliation and rollback. Protect
 the new collection as sensitive and authorize and project reads narrowly.
 The census itself makes no database changes.
+
+## Observed discriminator
+
+The exact string at `type` has 11 distinct values in these fixtures. Battle
+(55) and BarCanyonKillBoss (41) account for 60% of rows. System (21) and
+Alliance (14) each span several processor categories. DuelBattle2 and
+EventMemberLootReport have eight each, Rss six, ScoutReport,
+CarriageSentReport and KillEliteBarReport two each, and GhostCavKillBar one.
+No unknowns were observed. The census uses a case-sensitive allowlist so
+future unexpected values are counted without being logged.
+
+With one collection per exact label, a governor resources read can target
+Rss alone. A global lookup by public ID would require up to 11 probes here
+unless a trusted routing ledger exists. Separate unique indexes cannot
+enforce cross-collection uniqueness. Confirm the distribution and query
+plans on a representative snapshot before choosing a layout.

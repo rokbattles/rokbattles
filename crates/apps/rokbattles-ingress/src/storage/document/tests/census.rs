@@ -92,6 +92,27 @@ fn raw_bson_census() {
             *rejected.entry("decode").or_default() += 1;
             continue;
         };
+        // Only approved exact labels reach aggregate output. Do not print
+        // unknown source values or turn them into collection names.
+        let Some(label) = decoded.get("type").and_then(Value::as_str).filter(|label| {
+            matches!(
+                *label,
+                "Battle"
+                    | "BarCanyonKillBoss"
+                    | "System"
+                    | "Alliance"
+                    | "EventMemberLootReport"
+                    | "DuelBattle2"
+                    | "Rss"
+                    | "ScoutReport"
+                    | "CarriageSentReport"
+                    | "KillEliteBarReport"
+                    | "GhostCavKillBar"
+            )
+        }) else {
+            *rejected.entry("unknown or invalid type").or_default() += 1;
+            continue;
+        };
         let Some(kind) = detect_mail_type(&decoded) else {
             *rejected.entry("unsupported").or_default() += 1;
             continue;
@@ -147,13 +168,13 @@ fn raw_bson_census() {
             *rejected.entry("round trip").or_default() += 1;
             continue;
         }
-        groups.entry(kind.as_str()).or_default().add(bytes.len(), compressed, raw, native);
+        groups.entry(label.to_owned()).or_default().add(bytes.len(), compressed, raw, native);
         total.add(bytes.len(), compressed, raw, native);
     }
 
-    println!("category,count,original,zstd,raw,native,max_native,oversized");
-    for (category, sizes) in groups {
-        sizes.print(category);
+    println!("type,count,original,zstd,raw,native,max_native,oversized");
+    for (label, sizes) in groups {
+        sizes.print(&label);
     }
     total.print("all");
     println!("scanned={} excluded={rejected:?}", samples.len());
