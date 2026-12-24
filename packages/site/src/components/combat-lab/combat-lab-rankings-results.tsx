@@ -12,6 +12,7 @@ import {
   loadCombatLabRankingsResult,
 } from "@/lib/combat-lab/rankings-api";
 import type { CombatLabSeason } from "@/lib/combat-lab/season";
+import { RankingComparison } from "./ranking-comparison";
 
 type CombatLabRankingsResultsProps = {
   season: CombatLabSeason;
@@ -45,6 +46,7 @@ export function CombatLabRankingsResults({
         result.refreshedAt ? `Last updated: ${formatRefreshedAt(result.refreshedAt)}` : undefined
       }
     >
+      {result.items.length >= 2 ? <RankingComparison items={result.items} /> : null}
       <CombatLabRankingsTable
         season={season}
         items={result.items}
