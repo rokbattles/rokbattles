@@ -216,7 +216,10 @@ fn decode_dns_parameter(encoded: &str) -> Result<Vec<u8>, HttpError> {
 mod tests {
     use std::{
         net::Ipv4Addr,
-        sync::mpsc::{self, Receiver, Sender, TryRecvError},
+        sync::{
+            Arc, Mutex,
+            mpsc::{self, Receiver, Sender, TryRecvError},
+        },
         time::Duration,
     };
 
@@ -249,7 +252,7 @@ mod tests {
     struct MockState {
         requests: Sender<ForwardedRequest>,
         delay: Duration,
-        failure_status: Option<StatusCode>,
+        failure_status: Arc<Mutex<Option<StatusCode>>>,
     }
 
     #[derive(Debug)]
@@ -262,6 +265,7 @@ mod tests {
     struct MockUpstream {
         url: Url,
         requests: Receiver<ForwardedRequest>,
+        failure_status: Arc<Mutex<Option<StatusCode>>>,
         task: JoinHandle<()>,
     }
 
@@ -288,13 +292,14 @@ mod tests {
             let url = Url::parse(&format!("http://{address}/dns-query"))
                 .expect("mock URL should be valid");
             let (request_tx, requests) = mpsc::channel();
-            let app = Router::new()
-                .route("/dns-query", post(mock_upstream_query))
-                .with_state(MockState { requests: request_tx, delay, failure_status });
+            let failure_status = Arc::new(Mutex::new(failure_status));
+            let app = Router::new().route("/dns-query", post(mock_upstream_query)).with_state(
+                MockState { requests: request_tx, delay, failure_status: failure_status.clone() },
+            );
             let task = tokio::spawn(async move {
                 axum::serve(listener, app).await.expect("mock upstream should serve");
             });
-            Self { url, requests, task }
+            Self { url, requests, failure_status, task }
         }
     }
 
@@ -422,7 +427,7 @@ mod tests {
             })
             .expect("test should retain mock request receiver");
         tokio::time::sleep(state.delay).await;
-        if let Some(status) = state.failure_status {
+        if let Some(status) = *state.failure_status.lock().expect("mock status") {
             return status.into_response();
         }
 
@@ -705,6 +710,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forwarder_should_preserve_both_errors_then_retry_the_primary() {
+        let primary = MockUpstream::start_failing(StatusCode::NO_CONTENT).await;
+        let fallback = MockUpstream::start_failing(StatusCode::SERVICE_UNAVAILABLE).await;
+        let forwarder = DoHForwarder::with_test_limits(
+            [primary.url.clone(), fallback.url.clone()],
+            Duration::from_secs(3),
+            Duration::from_secs(5),
+            1,
+        )
+        .expect("forwarder should build");
+        let query = dns_query("upstream.example");
+        let error = forwarder.forward(&query).await.expect_err("neither attempt returned DNS");
+        assert!(matches!(
+            error,
+            crate::ForwardError::AttemptsFailed { primary, fallback }
+                if matches!(*primary, crate::ForwardError::UnsupportedMediaType)
+                    && matches!(*fallback, crate::ForwardError::Status(StatusCode::SERVICE_UNAVAILABLE))
+        ));
+        assert_eq!(fallback.requests.try_recv().expect("fallback attempt").body, query);
+
+        *primary.failure_status.lock().expect("mock status") = None;
+        let response = forwarder.clone().forward(&query).await.expect("permit should be reusable");
+        let message = Message::from_vec(&response).expect("valid response");
+        assert_eq!(
+            message.answers.first().map(|answer| &answer.data),
+            Some(&RData::A(A(UPSTREAM_IPV4)))
+        );
+        assert!(matches!(fallback.requests.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
     async fn endpoint_timeouts_should_be_distinct_from_the_shared_deadline() {
         let upstream = MockUpstream::start(Duration::from_secs(5)).await;
         let forwarder = DoHForwarder::with_test_limits(
@@ -797,7 +833,7 @@ mod tests {
         .await
         .expect("first query should reach the primary");
 
-        let shed = send_post(app, "/intra", query, DNS_MEDIA_TYPE).await;
+        let shed = send_post(app.clone(), "/intra", query, DNS_MEDIA_TYPE).await;
         let shed_message = decode_dns_response(shed).await;
         let first_message =
             decode_dns_response(first.await.expect("first query should complete")).await;
@@ -810,6 +846,13 @@ mod tests {
             ),
             (ResponseCode::ServFail, ResponseCode::NoError, true)
         );
+
+        assert!(matches!(primary.requests.try_recv(), Err(TryRecvError::Empty)));
+        let retry = dns_query("recovered.example");
+        let recovered = decode_dns_response(send_get(app, "/intra", &retry).await).await;
+        assert_eq!(recovered.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(primary.requests.try_recv().expect("recovered exchange").body, retry);
+        assert!(matches!(fallback.requests.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[tokio::test]
