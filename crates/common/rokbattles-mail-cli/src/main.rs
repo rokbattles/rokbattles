@@ -3,8 +3,8 @@
 //! Argument parsing and error reporting for the mail CLI.
 //!
 //! Resolves binary defaults into a library Config, then delegates decoding and
-//! processing to the library. Successful runs produce files without printing a
-//! summary. Runtime failures print a diagnostic and exit with status 1.
+//! processing to the library. Successful runs are silent unless a JSON
+//! summary is requested. Runtime failures print a diagnostic and exit with status 1.
 
 use std::path::PathBuf;
 
@@ -25,15 +25,22 @@ struct Cli {
     /// Whether to pretty-print the JSON output.
     #[arg(long, default_value_t = true, action = ArgAction::Set, value_name = "BOOL")]
     pretty: bool,
+
+    /// Print a JSON object with the decoded_files count to stdout on success.
+    #[arg(long)]
+    summary_json: bool,
 }
 
 fn main() {
-    let Cli { input_dir, output_dir, pretty } = Cli::parse();
+    let Cli { input_dir, output_dir, pretty, summary_json } = Cli::parse();
     let config =
         Config { output_dir: output_dir.unwrap_or_else(|| input_dir.clone()), input_dir, pretty };
 
-    if let Err(error) = rokbattles_mail_cli::run(&config) {
+    let summary = rokbattles_mail_cli::run(&config).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(1);
+    });
+    if summary_json {
+        println!("{}", serde_json::json!({ "decoded_files": summary.decoded_files }));
     }
 }
