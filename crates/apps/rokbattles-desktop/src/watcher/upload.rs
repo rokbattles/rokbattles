@@ -180,10 +180,17 @@ fn encode_mail_part(bytes: Vec<u8>) -> Part {
 }
 
 async fn read_response_body(mut response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    const LIMIT: usize = 8192;
+    // A stalled body must not delay a known rejection or its Retry-After.
+    anyhow::ensure!(
+        response.content_length().is_none_or(|len| len <= LIMIT as u64),
+        "response body exceeds {LIMIT} bytes"
+    );
+
     let mut body = Vec::new();
 
     while let Some(chunk) = response.chunk().await? {
-        anyhow::ensure!(body.len() + chunk.len() <= 8192, "response body exceeds 8192 bytes");
+        anyhow::ensure!(chunk.len() <= LIMIT - body.len(), "response body exceeds {LIMIT} bytes");
 
         body.extend_from_slice(&chunk);
     }
@@ -629,5 +636,41 @@ pub(super) mod tests {
         assert_eq!(upload_backoff(2), Duration::from_secs(4));
         assert_eq!(upload_backoff(10), Duration::from_secs(300));
         assert_eq!(upload_backoff(20), Duration::from_secs(300));
+    }
+
+    #[tokio::test]
+    async fn oversized_acknowledgement_without_content_length_still_retries() {
+        let body = "x".repeat(8193);
+        let (url, server) =
+            respond_once(format!("HTTP/1.1 201 Created\r\nConnection: close\r\n\r\n{body}")).await;
+        let error = post_file_to_api(&client(), &url, "Persistent.Mail.123", vec![1])
+            .await
+            .expect_err("oversized acknowledgement");
+        server.await.expect("API task");
+
+        assert!(error.is_retryable());
+        assert!(error.to_string().contains("response body exceeds 8192 bytes"));
+    }
+
+    #[tokio::test]
+    async fn oversized_rate_limit_does_not_wait_for_the_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("local API");
+        let url = format!("http://{}/v2/upload", listener.local_addr().expect("address"));
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            read_request(&mut stream).await;
+            let headers = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 42\r\nContent-Length: 8193\r\n\r\n";
+            stream.write_all(headers).await.expect("headers");
+            // Hold the body open until the client has classified the response.
+            std::future::pending::<()>().await;
+        });
+
+        let error = post_file_to_api(&client(), &url, "Persistent.Mail.123", vec![1])
+            .await
+            .expect_err("rate limited");
+        server.abort();
+        assert!(error.is_rate_limited());
+        assert_eq!(error.retry_after(1000), Some(Duration::from_secs(42)));
+        assert!(error.to_string().contains("response body exceeds 8192 bytes"));
     }
 }
