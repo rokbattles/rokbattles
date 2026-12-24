@@ -15,7 +15,7 @@ Use Rust 1.100.1+, Node.js 26+, and the pnpm version pinned in `package.json`. B
 
 - `pnpm install --frozen-lockfile`: install frontend dependencies.
 - `pnpm -F @rokbattles/site dev`: start the Next.js site.
-- Before `pnpm -F @rokbattles/site build`, run that package’s `generate:wasm`, `sync:legal`, and `generate:datasets` scripts. Install Rust’s `wasm32-unknown-unknown` target first; legal synchronization requires network access.
+- Before `pnpm -F @rokbattles/site build`, run that package’s `generate:wasm`, `sync:legal`, and `generate:datasets` scripts. Install Rust’s `wasm32-unknown-unknown` target first; initial legal synchronization requires network access. Use `pnpm -F @rokbattles/site sync:legal --check` to verify the pinned checkout offline without discarding local edits.
 - `pnpm -F @rokbattles/desktop-client build`: type-check and build the desktop frontend.
 - `pnpm -F @rokbattles/desktop-client tauri dev`: run the desktop app with native prerequisites installed.
 - `cargo build --workspace --all-targets`: build Rust targets.
