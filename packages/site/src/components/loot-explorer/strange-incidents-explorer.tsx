@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchLootExplorerItems, type StrangeIncidentsLootDocument } from "@/lib/loot-explorer/api";
+import { IncidentSlotCoverage } from "./incident-slot-coverage";
 import { LootExplorerLayout } from "./loot-explorer-layout";
 import { LootExplorerStatus } from "./loot-explorer-status";
 import { LootExplorerSummary } from "./loot-explorer-summary";
@@ -58,7 +59,10 @@ export function StrangeIncidentsExplorerContent({
         generatedAt={item?.refreshedAt}
         items={[{ label: "Results", value: item?.totals.results ?? 0 }]}
       />
-      <LootSlots slots={item?.slots} noItem="observed" />
+      {item ? <IncidentSlotCoverage item={item} /> : null}
+      {item && item.totals.matchedResults > 0 ? (
+        <LootSlots slots={item.slots} noItem="observed" />
+      ) : null}
     </LootExplorerLayout>
   );
 }
