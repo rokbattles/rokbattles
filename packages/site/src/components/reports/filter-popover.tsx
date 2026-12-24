@@ -10,6 +10,8 @@ import {
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
+  Suspense,
+  useCallback,
   useRef,
   useState,
 } from "react";
@@ -21,6 +23,7 @@ export type FilterEditorProps = {
   apply: (changes: Partial<ReportFilters>) => void;
   cancel: () => void;
   inputRef: RefObject<HTMLInputElement | null>;
+  focusDeferredInput?: () => void;
 };
 
 type FilterPopoverProps = {
@@ -33,6 +36,7 @@ type FilterPopoverProps = {
   selection?: ReactNode;
   remove?: Partial<ReportFilters>;
   editor: ComponentType<FilterEditorProps>;
+  preloadEditor?: () => void;
 };
 
 // On phones the keyboard can shrink only the visual viewport, leaving fixed
@@ -103,13 +107,30 @@ export function FilterPopover({
   filters,
   apply,
   editor: Editor,
+  preloadEditor,
 }: FilterPopoverProps) {
   const { layout, open, setOpen } = useFilterLayout();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const pendingInputFocus = useRef(false);
+
+  const focusDeferredInput = useCallback(() => {
+    // Only transfer focus if it is still on the temporary heading. Do not
+    // steal focus from someone who has already moved to another control.
+    if (pendingInputFocus.current && document.activeElement === titleRef.current) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+    pendingInputFocus.current = false;
+  }, []);
 
   function initialFocus(type: string) {
     // Opening the picker by touch should leave room to browse without a keyboard.
+    pendingInputFocus.current = false;
+    if (preloadEditor && !inputRef.current && titleRef.current) {
+      pendingInputFocus.current = type !== "touch";
+      return titleRef.current;
+    }
     return type === "touch" ? true : (inputRef.current ?? true);
   }
 
@@ -121,6 +142,8 @@ export function FilterPopover({
   const trigger = (
     <button
       ref={triggerRef}
+      onPointerEnter={preloadEditor}
+      onFocus={preloadEditor}
       type="button"
       aria-label={selection ? `Edit ${label}` : label}
       className={cn(
@@ -142,7 +165,28 @@ export function FilterPopover({
     </button>
   );
   const editor = open && (
-    <Editor filters={filters} apply={commit} cancel={() => setOpen(false)} inputRef={inputRef} />
+    <Suspense
+      fallback={
+        <>
+          <p role="status" className="grid h-56 min-h-11 place-items-center text-zinc-400">
+            Loading {title.toLowerCase()}…
+          </p>
+          <div className="flex justify-end border-t border-white/10 pt-3">
+            <Button plain type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <Editor
+        filters={filters}
+        apply={commit}
+        cancel={() => setOpen(false)}
+        inputRef={inputRef}
+        focusDeferredInput={focusDeferredInput}
+      />
+    </Suspense>
   );
   const panel =
     "flex flex-col gap-3 overflow-y-auto overscroll-contain bg-zinc-800 text-sm text-white shadow-xl ring-1 ring-white/15 outline-hidden";
@@ -175,6 +219,8 @@ export function FilterPopover({
               )}
             >
               <Dialog.Title
+                ref={titleRef}
+                tabIndex={preloadEditor ? -1 : undefined}
                 className={cn(
                   "text-base font-semibold",
                   wide && "group-data-compact/sheet:sr-only"
@@ -199,7 +245,13 @@ export function FilterPopover({
                   wide ? "w-[28rem]" : "w-[22rem]"
                 )}
               >
-                <Popover.Title className="font-semibold">{title}</Popover.Title>
+                <Popover.Title
+                  ref={titleRef}
+                  tabIndex={preloadEditor ? -1 : undefined}
+                  className="font-semibold"
+                >
+                  {title}
+                </Popover.Title>
                 {editor}
               </Popover.Popup>
             </Popover.Positioner>
