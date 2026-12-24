@@ -1,10 +1,10 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { type ReactElement, useMemo } from "react";
 import { ResourcesBreakdownTable } from "@/components/account-resources/resources-breakdown-table";
 import { ResourcesLedgerClient } from "@/components/account-resources/resources-ledger-client";
 import { ResourcesSummaryClient } from "@/components/account-resources/resources-summary-client";
-import { ResourcesTimelineChartClient } from "@/components/account-resources/resources-timeline-chart-client";
 import { Button } from "@/components/ui/button";
 import { Subheading } from "@/components/ui/heading";
 import { Text } from "@/components/ui/text";
@@ -12,6 +12,20 @@ import { buildResourceDays } from "@/lib/resources/analytics";
 import type { ResourceKey } from "@/lib/resources/catalog";
 import { buildResourceBreakdownRows } from "@/lib/resources/rows";
 import type { ResourcesQueryResult } from "@/lib/types/resources";
+
+const ResourcesTimelineChartClient = dynamic(
+  () =>
+    import("./resources-timeline-chart-client").then(
+      (module) => module.ResourcesTimelineChartClient
+    ),
+  {
+    loading: () => (
+      <Text role="status" className="min-h-80">
+        Loading gathering trends…
+      </Text>
+    ),
+  }
+);
 
 export type ResourceView = {
   selected: ResourceKey[];
