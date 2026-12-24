@@ -15,14 +15,14 @@ Both direct and reconstructed uploads reach `mail::store`. Existing IDs are
 skipped. The unique string `mail.id` index on `g_rok_mails` also handles races.
 One accepted mail produces one document with these fields.
 
-| Path | Stored value |
-| --- | --- |
-| `mail.id`, `mail.receiver`, `mail.time` | String, player string, Int64 in source units |
-| `mail.binary` | Generic BinData, zstd level 6 over the original file bytes |
-| `metadata.checksum`, `metadata.size` | Lowercase SHA-256 hex and Int64 length of those bytes before compression |
-| `metadata.algo`, `metadata.userAgent` | Compression name and upload agent |
-| `_id`, `createdAt`, `updatedAt` | ObjectId and BSON dates |
-| `status` | Initially pending for processable types, otherwise unprocessable |
+| Path                                    | Stored value                                                             |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| `mail.id`, `mail.receiver`, `mail.time` | String, player string, Int64 in source units                             |
+| `mail.binary`                           | Generic BinData, zstd level 6 over the original file bytes               |
+| `metadata.checksum`, `metadata.size`    | Lowercase SHA-256 hex and Int64 length of those bytes before compression |
+| `metadata.algo`, `metadata.userAgent`   | Compression name and upload agent                                        |
+| `_id`, `createdAt`, `updatedAt`         | ObjectId and BSON dates                                                  |
+| `status`                                | Initially pending for processable types, otherwise unprocessable         |
 
 The processor uses the status/updatedAt index for pending and reprocess.
 Its projection includes the blob, algorithm, checksum, size, mail ID, status
@@ -50,10 +50,10 @@ The 10,834,140 original bytes occupied 959,752 bytes after zstd compression
 of each file. No individual document exceeded 16 MiB.
 
 | Sample group | Count | Current BSON bytes | Direct BSON bytes | Largest direct |
-| --- | ---: | ---: | ---: | ---: |
-| All | 160 | 1,016,484 | 9,186,435 | 3,517,512 |
-| Battle | 55 | 846,004 | 8,694,166 | 3,517,512 |
-| Rss | 6 | 5,234 | 4,361 | 765 |
+| ------------ | ----: | -----------------: | ----------------: | -------------: |
+| All          |   160 |          1,016,484 |         9,186,435 |      3,517,512 |
+| Battle       |    55 |            846,004 |         8,694,166 |      3,517,512 |
+| Rss          |     6 |              5,234 |             4,361 |            765 |
 
 These logical sizes exclude processed copies, indexes, WiredTiger compression,
 replication and write traffic. They cannot predict the disk footprint with
