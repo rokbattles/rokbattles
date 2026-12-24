@@ -29,6 +29,8 @@ use crate::{
 };
 
 mod account;
+#[cfg(test)]
+mod billing;
 mod cookies;
 mod desktop;
 mod oauth;
