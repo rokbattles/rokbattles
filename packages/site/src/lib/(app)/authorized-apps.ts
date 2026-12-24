@@ -1,5 +1,3 @@
-import { cookies, headers } from "next/headers";
-import { cache } from "react";
 import type { AppPermission } from "@/lib/(app)/developer-apps";
 
 export type AuthorizedApp = {
@@ -11,26 +9,15 @@ export type AuthorizedApp = {
   permissions: AppPermission[];
 };
 
-export const getAuthorizedApps = cache(async (): Promise<AuthorizedApp[] | null> => {
-  const [cookieStore, requestHeaders] = await Promise.all([cookies(), headers()]);
-  const sid = cookieStore.get("sid")?.value;
-  if (!sid) {
-    return null;
-  }
+const endpoint = "/proxy/v1/auth/authorized-apps";
 
-  const api = process.env.API_URL || "http://localhost:8001";
-  const apiHeaders = new Headers({ Cookie: `sid=${sid}` });
+export async function fetchAuthorizedApps(signal: AbortSignal): Promise<AuthorizedApp[]> {
+  const response = await fetch(endpoint, { cache: "no-store", signal });
+  if (!response.ok) throw new Error("Unable to load authorized apps");
+  return response.json();
+}
 
-  // The API rate limiter uses the client IP supplied by Cloudflare.
-  const clientIp = requestHeaders.get("cf-connecting-ip");
-  if (clientIp !== null) {
-    apiHeaders.set("cf-connecting-ip", clientIp);
-  }
-
-  const response = await fetch(`${api}/v1/auth/authorized-apps`, {
-    headers: apiHeaders,
-    cache: "no-store",
-  });
-
-  return response.ok ? ((await response.json()) as AuthorizedApp[]) : null;
-});
+export async function deauthorizeApp(id: string): Promise<void> {
+  const response = await fetch(`${endpoint}/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) throw new Error("Unable to deauthorize app");
+}
