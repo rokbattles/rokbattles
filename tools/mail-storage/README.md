@@ -15,12 +15,12 @@ synthetic IDs are distinct. Live uniqueness is a separate precondition.
 
 ## One local run on MongoDB 9.0.9
 
-| Collection | BSON bytes | Data allocation | Index allocation | Batch inserts (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| Source with compressed blob | 6,201,821 | 4,222,976 | 262,144 | 157.96 |
-| Processed RSS | 3,241,472 | 1,155,072 | 372,736 | 157.82 |
-| Native | 4,552,192 | 335,872 | 208,896 | 185.08 |
-| Native with receiver/time index | 4,552,192 | 335,872 | 372,736 | 184.16 |
+| Collection                      | BSON bytes | Data allocation | Index allocation | Batch inserts (ms) |
+| ------------------------------- | ---------: | --------------: | ---------------: | -----------------: |
+| Source with compressed blob     |  6,201,821 |       4,222,976 |          262,144 |             157.96 |
+| Processed RSS                   |  3,241,472 |       1,155,072 |          372,736 |             157.82 |
+| Native                          |  4,552,192 |         335,872 |          208,896 |             185.08 |
+| Native with receiver/time index |  4,552,192 |         335,872 |          372,736 |             184.16 |
 
 The source status transition added 105 ms in one bulk update. Existing
 storage needs two inserts and a status transition per new processable
