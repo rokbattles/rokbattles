@@ -22,6 +22,8 @@ mod overlays;
 mod pk;
 mod program_applications;
 mod reports;
+#[cfg(test)]
+mod stripe_webhook;
 pub(crate) mod territory_planner_v2;
 
 /// Builds the API routes with authentication rate limiting.
