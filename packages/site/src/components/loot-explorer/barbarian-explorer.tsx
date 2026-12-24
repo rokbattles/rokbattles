@@ -9,6 +9,7 @@ import {
   levelOptions,
   resolveActiveLevels,
 } from "@/lib/loot-explorer/catalog";
+import { BarbarianYields } from "./barbarian-yields";
 import { LootExplorerFilters } from "./loot-explorer-filters";
 import { LootExplorerLayout } from "./loot-explorer-layout";
 import { LootExplorerStatus } from "./loot-explorer-status";
@@ -103,6 +104,7 @@ export function BarbarianExplorer({
           { label: "XP gained", value: totals.xp },
         ]}
       />
+      <BarbarianYields items={visibleItems} />
       <div className="space-y-8">
         {visibleItems.map((item) => (
           <section key={`${item.kind}:${item.level}`} className="space-y-3">
