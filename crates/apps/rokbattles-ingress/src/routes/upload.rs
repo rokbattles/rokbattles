@@ -1,28 +1,29 @@
 //! Handles direct mail uploads to `POST /v2/upload`.
 //!
-//! For compressed mail, set `Content-Encoding` on the multipart file part to
-//! `gzip` or `br`. For uncompressed mail, omit the header or use `identity`.
-//! The full multipart body and the sum of decoded files each have a 25 MiB limit.
-//! See the ingress README for the multi-file response and retry contract.
+//! Decode the full multipart envelope once. Only legacy single-file clients
+//! may set Content-Encoding on a part. Response negotiation is independent.
+//! See the ingress README for limits, acknowledgements and retries.
 
-use std::{io::Read, sync::Arc};
+mod encoding;
+
+use std::sync::Arc;
 
 use axum::{
     Json,
     body::Body,
     extract::{FromRequest, Multipart, Request, State},
-    http::{HeaderValue, StatusCode, header::CONTENT_ENCODING},
+    http::{
+        StatusCode,
+        header::{CONTENT_ENCODING, CONTENT_LENGTH},
+    },
     response::{IntoResponse, Response},
 };
 use bytes::{Bytes, BytesMut};
-use flate2::bufread::MultiGzDecoder;
+use encoding::Encoding;
 use rokbattles_mail_registry::is_supported_mail_type;
 use serde::Serialize;
 
-use super::{
-    MAX_UPLOAD_BYTES,
-    headers::{extract_user_agent, is_allowed_content_type},
-};
+use super::headers::{extract_user_agent, is_allowed_content_type};
 use crate::{
     error::ApiError,
     mail::{
@@ -62,11 +63,13 @@ struct BatchResponse {
     results: Vec<&'static str>,
 }
 
+pub(super) async fn upload(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let encoding = encoding::negotiate(request.headers());
+    encoding::respond(encoding, handle(state, request)).await
+}
+
 /// Read and decompress the entire envelope before making the first write.
-pub(super) async fn upload(
-    State(state): State<Arc<AppState>>,
-    request: Request,
-) -> Result<Response, ApiError> {
+async fn handle(state: Arc<AppState>, request: Request) -> Result<Response, ApiError> {
     let user_agent = extract_user_agent(request.headers())?.to_owned();
     let files = read_upload(request).await?;
     process(files, async move |mail| {
@@ -149,28 +152,23 @@ fn validate(upload: UploadInput) -> Result<ValidatedMail, ApiError> {
 }
 
 async fn read_upload(request: Request) -> Result<Vec<UploadInput>, ApiError> {
-    if request
-        .headers()
-        .get_all(CONTENT_ENCODING)
-        .iter()
-        .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
-    {
-        return Err(ApiError::bad_request("content encoding belongs on each file"));
-    }
-
+    let encoding = Encoding::from_headers(request.headers())?;
     // Multipart stops at the closing boundary. Include any epilogue and
     // enforce the same limit for bodies without a Content-Length header.
     // Use Axum's DefaultBodyLimit and coalesce frames as they arrive.
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let bytes = BytesMut::from_request(Request::from_parts(parts.clone(), body), &())
         .await
         .map_err(|_error| ApiError::bad_request("Error parsing `multipart/form-data` request"))?;
-    let mut multipart =
-        Multipart::from_request(Request::from_parts(parts, Body::from(bytes.freeze())), &())
-            .await
-            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    // The decoded limit includes multipart framing, headers and epilogue.
+    let body = encoding.decode(bytes.freeze()).await?;
+    let outer_header = parts.headers.remove(CONTENT_ENCODING).is_some();
+    parts.headers.remove(CONTENT_LENGTH);
+    let mut multipart = Multipart::from_request(Request::from_parts(parts, Body::from(body)), &())
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
-    let mut remaining = MAX_UPLOAD_BYTES;
+    let mut legacy = None;
     let mut files = Vec::new();
     while let Some(field) =
         multipart.next_field().await.map_err(|error| ApiError::bad_request(error.to_string()))?
@@ -190,23 +188,26 @@ async fn read_upload(request: Request) -> Result<Vec<UploadInput>, ApiError> {
             return Err(ApiError::bad_request(format!("unsupported content type: {content_type}")));
         }
 
-        let compression = file_compression(field.headers().get(CONTENT_ENCODING))?;
+        if field.headers().contains_key(CONTENT_ENCODING) {
+            if outer_header || !files.is_empty() {
+                return Err(ApiError::bad_request("unexpected file content encoding"));
+            }
+            legacy = Some(Encoding::from_headers(field.headers())?);
+        }
         let bytes =
             field.bytes().await.map_err(|error| ApiError::bad_request(error.to_string()))?;
-        let bytes = match compression {
-            Some(compression) => {
-                tokio::task::spawn_blocking(move || compression.decode(&bytes, remaining))
-                    .await
-                    .map_err(|error| ApiError::internal(error.to_string()))??
-            }
-            None => bytes,
-        };
-
-        remaining = remaining.checked_sub(bytes.len()).ok_or(ApiError::PayloadTooLarge)?;
         files.push(UploadInput { bytes, file_name, file_id });
     }
     if files.is_empty() {
         return Err(ApiError::bad_request("missing upload file"));
+    }
+    // Wait for the closing boundary before allowing the legacy exception.
+    // No request can run both a body decoder and a file decoder.
+    if let Some(encoding) = legacy {
+        let [file] = files.as_mut_slice() else {
+            return Err(ApiError::bad_request("unexpected file content encoding"));
+        };
+        file.bytes = encoding.decode(std::mem::take(&mut file.bytes)).await?;
     }
     Ok(files)
 }
@@ -231,60 +232,6 @@ fn parse_mail_id_from_filename(file_name: &str) -> Result<String, ApiError> {
     Ok(id)
 }
 
-fn file_compression(value: Option<&HeaderValue>) -> Result<Option<Compression>, ApiError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-
-    match value.to_str() {
-        Ok(value) if value.eq_ignore_ascii_case("identity") => Ok(None),
-        Ok(value) if value.eq_ignore_ascii_case("gzip") => Ok(Some(Compression::Gzip)),
-        Ok(value) if value.eq_ignore_ascii_case("br") => Ok(Some(Compression::Brotli)),
-        _ => Err(ApiError::bad_request("unsupported content encoding (use identity, gzip, or br)")),
-    }
-}
-
-enum Compression {
-    Gzip,
-    Brotli,
-}
-
-impl Compression {
-    fn decode(self, bytes: &[u8], remaining: usize) -> Result<Bytes, ApiError> {
-        match self {
-            Self::Gzip => read_decompressed(MultiGzDecoder::new(bytes), remaining),
-            Self::Brotli => {
-                // Reject the Large Window Brotli marker (RFC 9841, section 6) to
-                // keep the decoder's window allocation within the standard limit.
-                if bytes.first() == Some(&0x11) {
-                    return Err(ApiError::bad_request("unsupported Brotli window format"));
-                }
-                let mut decoder = brotli::Decompressor::new(bytes, 4096);
-                let decoded = read_decompressed(&mut decoder, remaining)?;
-                // The decoder reports trailing buffered bytes on the read after EOF.
-                // Check the underlying slice for any remaining input.
-                if !decoder.get_ref().is_empty() || !matches!(decoder.read(&mut [0]), Ok(0)) {
-                    return Err(ApiError::bad_request("invalid compressed mail"));
-                }
-                Ok(decoded)
-            }
-        }
-    }
-}
-
-fn read_decompressed(decoder: impl Read, remaining: usize) -> Result<Bytes, ApiError> {
-    let mut decoded = Vec::new();
-    // Read one extra byte to distinguish an oversized file from one at the limit.
-    decoder
-        .take(remaining as u64 + 1)
-        .read_to_end(&mut decoded)
-        .map_err(|_error| ApiError::bad_request("invalid compressed mail"))?;
-    if decoded.len() > remaining {
-        return Err(ApiError::PayloadTooLarge);
-    }
-    Ok(Bytes::from(decoded))
-}
-
 /// Detects a JSON-like prefix for an early error; `false` does not validate the binary.
 fn is_probably_json(bytes: &[u8]) -> bool {
     let sample = bytes.get(..256).unwrap_or(bytes);
@@ -298,14 +245,22 @@ fn is_probably_json(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::{cell::RefCell, io::Read};
 
-    use axum::{body::to_bytes, extract::DefaultBodyLimit};
+    use axum::{
+        body::to_bytes,
+        extract::DefaultBodyLimit,
+        http::{
+            HeaderValue,
+            header::{ACCEPT_ENCODING, VARY},
+        },
+    };
     use flate2::{Compression as GzipLevel, read::GzEncoder};
     use rustc_hash::FxHashSet;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::routes::MAX_UPLOAD_BYTES;
 
     fn compress_mail(bytes: &[u8]) -> [(&'static str, Vec<u8>); 2] {
         let mut gzip = Vec::new();
@@ -352,8 +307,9 @@ mod tests {
         Ok(files.pop().expect("one file"))
     }
 
-    async fn send(request: Request, stored: &RefCell<FxHashSet<String>>) -> (StatusCode, Value) {
-        let response = async {
+    async fn serve(request: Request, stored: &RefCell<FxHashSet<String>>) -> Response {
+        let encoding = encoding::negotiate(request.headers());
+        encoding::respond(encoding, async {
             let files = read_upload(request).await?;
             process(files, async |mail| {
                 let id = &mail.mail_id;
@@ -367,12 +323,110 @@ mod tests {
                 })
             })
             .await
-        }
+        })
         .await
-        .into_response();
+    }
+
+    async fn send(request: Request, stored: &RefCell<FxHashSet<String>>) -> (StatusCode, Value) {
+        let response = serve(request, stored).await;
+        assert_eq!(response.headers().get(VARY).expect("vary"), "Accept-Encoding");
+        assert!(!response.headers().contains_key(CONTENT_ENCODING));
         let status = response.status();
         let body = to_bytes(response.into_body(), MAX_UPLOAD_BYTES).await.expect("response");
         (status, serde_json::from_slice(&body).expect("json"))
+    }
+
+    async fn encoded_requests(req: Request) -> [Request; 2] {
+        let (parts, body) = req.into_parts();
+        let bytes = to_bytes(body, MAX_UPLOAD_BYTES).await.expect("envelope");
+        compress_mail(&bytes).map(|(coding, bytes)| {
+            let mut req = Request::from_parts(parts.clone(), Body::from(bytes));
+            req.headers_mut().insert(CONTENT_ENCODING, HeaderValue::from_static(coding));
+            req
+        })
+    }
+
+    #[tokio::test]
+    async fn request_and_response_codings_are_independent() {
+        let first = mail("1", "Battle");
+        let batch = || request(&[("1", None, &first), ("1", None, &first)]);
+        for mut req in encoded_requests(batch()).await {
+            let accept = if req.headers().get(CONTENT_ENCODING).expect("request coding") == "gzip" {
+                "br"
+            } else {
+                "gzip"
+            };
+            req.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static(accept));
+            let response = serve(req, &RefCell::default()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers().get(VARY).expect("vary"), "Accept-Encoding");
+            assert_eq!(response.headers().get(CONTENT_ENCODING).expect("response coding"), accept);
+            let coding = Encoding::from_headers(response.headers()).expect("one coding");
+            let bytes = to_bytes(response.into_body(), 1024).await.expect("body");
+            assert_eq!(
+                coding.decode(bytes).await.expect("decode"),
+                r#"{"results":["stored","skipped"]}"#
+            );
+        }
+        for req in encoded_requests(batch()).await {
+            assert_eq!(
+                send(req, &RefCell::default()).await,
+                (StatusCode::OK, json!({"results":["stored","skipped"]}))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unacceptable_response_coding_fails_before_storage() {
+        let stored = RefCell::default();
+        let mut req = request(&[("1", None, &mail("1", "Battle"))]);
+        req.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static("zstd, *;q=0"));
+        let response = serve(req, &stored).await;
+        assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(response.headers().get(VARY).expect("vary"), "Accept-Encoding");
+        assert!(stored.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_legacy_single_uploads_allow_a_compressed_part() {
+        let first = mail("1", "Battle");
+        for (coding, compressed) in compress_mail(&first) {
+            let part = ("1", Some(coding), compressed.as_slice());
+            let plain = ("1", None, first.as_slice());
+            let stored = RefCell::default();
+            for files in [[part, plain], [plain, part], [part, part]] {
+                assert_eq!(send(request(&files), &stored).await.0, StatusCode::BAD_REQUEST);
+            }
+            for files in [&[part][..], &[plain, part][..]] {
+                for req in encoded_requests(request(files)).await {
+                    assert_eq!(send(req, &stored).await.0, StatusCode::BAD_REQUEST);
+                }
+            }
+            assert!(stored.borrow().is_empty());
+            for (code, status) in [(StatusCode::CREATED, "stored"), (StatusCode::OK, "skipped")] {
+                assert_eq!(
+                    send(request(&[part]), &stored).await,
+                    (code, json!({"status":status,"mail_id":"1","mail_type":"Battle"}))
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_unsupported_repeated_and_invalid_body_codings() {
+        let stored = RefCell::default();
+        let first = mail("1", "Battle");
+        let batch = || request(&[("1", None, &first), ("1", None, &first)]);
+        for header in ["zstd", "gzip, br", "identity, identity", "gzip", "br"] {
+            let mut req = batch();
+            req.headers_mut().append(CONTENT_ENCODING, HeaderValue::from_static(header));
+            assert_eq!(send(req, &stored).await.0, StatusCode::BAD_REQUEST);
+        }
+        for mut req in encoded_requests(batch()).await {
+            req.headers_mut().append(CONTENT_ENCODING, HeaderValue::from_static("identity"));
+            assert_eq!(send(req, &stored).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert!(stored.borrow().is_empty());
     }
 
     #[tokio::test]
@@ -400,11 +454,11 @@ mod tests {
     async fn mixed_batch_reports_each_position_and_retries_are_idempotent() {
         let stored = RefCell::default();
         let first = mail("1", "Battle");
-        let [(_, gzip), (_, br)] = compress_mail(&mail("2", "Battle"));
+        let second = mail("2", "Battle");
         let files = [
-            ("1", Some("identity"), first.as_slice()),
-            ("2", Some("gzip"), &gzip),
-            ("2", Some("br"), &br),
+            ("1", None, first.as_slice()),
+            ("2", None, &second),
+            ("2", None, &second),
             ("4", None, b""),
             ("4", None, b"{}"),
             ("4", None, &first),
@@ -462,20 +516,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decoded_budget_is_shared_across_compressed_and_identity_files() {
+    async fn decoded_budget_includes_the_entire_multipart_envelope() {
         let stored = RefCell::default();
         let first = mail("1", "Battle");
-        for (encoding, compressed) in compress_mail(&vec![0; MAX_UPLOAD_BYTES - first.len()]) {
-            let exact = request(&[("1", None, &first), ("2", Some(encoding), &compressed)]);
-            assert_eq!(read_upload(exact).await.expect("at limit").len(), 2);
-            let mut parts = [
-                ("1", None, first.as_slice()),
-                ("2", Some(encoding), &compressed),
-                ("3", None, b"x"),
-            ];
-            for _ in 0..2 {
-                assert_eq!(send(request(&parts), &stored).await.0, StatusCode::PAYLOAD_TOO_LARGE);
-                parts.swap(1, 2);
+        let req = request(&[("1", None, &first), ("2", None, b"")]);
+        let mut envelope =
+            to_bytes(req.into_body(), MAX_UPLOAD_BYTES).await.expect("framing").to_vec();
+        let end = envelope.split_off(envelope.len() - b"\r\n--mail-boundary--\r\n".len());
+        envelope.resize(MAX_UPLOAD_BYTES - end.len(), 0);
+        envelope.extend_from_slice(&end);
+        for extra in [false, true] {
+            if extra {
+                envelope.push(b' ');
+            }
+            for (encoding, bytes) in compress_mail(&envelope) {
+                let mut req = request(&[]);
+                req.headers_mut().insert(CONTENT_ENCODING, HeaderValue::from_static(encoding));
+                *req.body_mut() = Body::from(bytes);
+                if extra {
+                    assert_eq!(send(req, &stored).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+                } else {
+                    assert_eq!(read_upload(req).await.expect("at limit").len(), 2);
+                }
             }
         }
         assert!(stored.borrow().is_empty());
