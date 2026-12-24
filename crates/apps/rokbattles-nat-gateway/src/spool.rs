@@ -658,6 +658,68 @@ mod tests {
     }
 
     #[test]
+    fn writer_drains_pending_mail_after_a_commit_exceeds_the_remaining_budget() {
+        let directory = tempfile::tempdir().expect("directory");
+        let spool = Spool::open(directory.path().to_path_buf()).expect("spool");
+        let later = MailBatch {
+            context: MailContext { player_id: Some(2), server_id: None },
+            entries: vec![Bytes::from_static(b"later")],
+        };
+        // Leave exactly enough room for the smaller, incompatible lookahead batch.
+        let remaining = encode(&later).expect("encoded batch").len() as u64;
+        let occupied = directory.path().join("old.batch");
+        File::create(&occupied)
+            .expect("sparse file")
+            .set_len(MAX_SPOOL - remaining)
+            .expect("budget");
+        let (writer, receiver) = Writer::channel(spool.clone(), 2, MAX_QUEUED_BYTES);
+        writer
+            .try_send(MailBatch {
+                context: MailContext::default(),
+                entries: vec![Bytes::from_static(b"larger batch")],
+            })
+            .expect("queue first");
+        let expected = later.context.clone();
+        writer.try_send(later).expect("queue second");
+        let accounting = writer.queued_bytes.clone();
+        drop(writer);
+        spool.write_loop(receiver);
+
+        assert_eq!(accounting.load(Ordering::Relaxed), 0);
+        assert_eq!(fs::metadata(&occupied).expect("existing mail").len(), MAX_SPOOL - remaining);
+        fs::remove_file(occupied).expect("remove sparse fixture");
+        let paths = spool.pending().expect("pending");
+        assert_eq!(paths.len(), 1);
+        let committed = Spool::read(paths.first().expect("later batch")).expect("read");
+        assert_eq!(committed.context, expected);
+        assert_eq!(committed.entries, [Bytes::from_static(b"later")]);
+    }
+
+    #[test]
+    fn failed_cleanup_leaves_other_mail_available_for_upload() {
+        let directory = tempfile::tempdir().expect("directory");
+        let spool = Spool::open(directory.path().to_path_buf()).expect("spool");
+        let batch = MailBatch {
+            context: MailContext::default(),
+            entries: vec![Bytes::from_static(b"pending")],
+        };
+        spool.submit(&batch).expect("commit");
+        let path = spool.pending().expect("pending").pop().expect("committed mail");
+
+        // A directory cannot be removed as a file, even when tests run as root.
+        let blocked = directory.path().join("blocked.batch");
+        fs::create_dir(&blocked).expect("directory entry");
+        assert!(Spool::read_for_upload(&blocked).is_none());
+        assert!(blocked.is_dir());
+        let error = spool.finish_upload(&blocked, Ok(0)).expect_err("cleanup must fail");
+        assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+
+        assert_eq!(Spool::read_for_upload(&path).expect("still pending").entries, batch.entries);
+        assert!(spool.finish_upload(&path, Ok(0)).expect("remove acknowledged mail"));
+        assert_eq!(spool.pending().expect("remaining"), [blocked]);
+    }
+
+    #[test]
     fn rejected_mail_is_deleted_but_failed_requests_are_retained() {
         let directory = tempfile::tempdir().expect("directory");
         let spool = Spool::open(directory.path().to_path_buf()).expect("spool");
