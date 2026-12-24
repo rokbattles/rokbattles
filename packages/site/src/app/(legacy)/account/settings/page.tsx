@@ -1,6 +1,7 @@
 import { AccountEmail } from "@/components/(app)/account/settings/account-email";
 import { DeleteAccount } from "@/components/(app)/account/settings/delete-account";
 import { LoggedInDevicesLink } from "@/components/(app)/account/settings/logged-in-devices-link";
+import { ProBilling } from "@/components/(app)/account/settings/pro-billing";
 import { ProgramAccess } from "@/components/(app)/account/settings/program-access";
 import { SettingsActionRow } from "@/components/(app)/account/settings/settings-action-row";
 import { SettingsLink } from "@/components/(app)/account/settings/settings-link";
@@ -32,6 +33,12 @@ export default async function Page() {
         </div>
       </SettingsSection>
       <Divider />
+      {process.env.NODE_ENV === "development" && process.env.PRO_BILLING_PREVIEW === "1" ? (
+        <>
+          <ProBilling />
+          <Divider />
+        </>
+      ) : null}
       <SettingsSection title="Program Access">
         <ProgramAccess user={user} />
       </SettingsSection>
