@@ -7,6 +7,7 @@ import { Heading, Subheading } from "@/components/ui/heading";
 import { Text } from "@/components/ui/text";
 import { scoreFormatter } from "@/lib/combat-lab/format";
 import type { CombatLabPreviewDrastc as DrastcData } from "@/lib/combat-lab/preview-types";
+import { DrastcBenchmarks } from "./drastc-benchmarks";
 
 export function CombatLabDrastc({ score }: { score: DrastcData }) {
   const categories = [
@@ -28,7 +29,6 @@ export function CombatLabDrastc({ score }: { score: DrastcData }) {
       <Heading id="drastc-title" level={2} className="mb-4">
         DRASTC
       </Heading>
-
       <div className="overflow-hidden rounded-md border shadow-sm border-white/10 bg-zinc-900">
         <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(22rem,.85fr)]">
           <div className="p-5 sm:p-7">
@@ -47,10 +47,8 @@ export function CombatLabDrastc({ score }: { score: DrastcData }) {
               </div>
             </div>
           </div>
-
           <div className="border-t p-5 sm:p-7 lg:border-t-0 lg:border-l border-white/10 bg-white/[.025]">
             <ConfidenceScore score={score.confidence.score} />
-
             <Subheading level={3} className="mt-7">
               Breakdown
             </Subheading>
@@ -78,7 +76,7 @@ export function CombatLabDrastc({ score }: { score: DrastcData }) {
             </div>
           </div>
         </div>
-
+        <DrastcBenchmarks score={score} />
         <div className="border-t px-5 py-5 sm:px-7 border-white/10">
           <DrastcCredits />
         </div>
