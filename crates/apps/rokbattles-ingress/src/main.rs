@@ -16,13 +16,16 @@ mod routes;
 mod state;
 mod storage;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use mongodb::options::ClientOptions;
 use rokbattles_mail_reconstructor::MailReconstructor;
+use tokio::sync::oneshot;
 use tracing::info;
 
 use crate::{config::Config, error::DatabaseFailure, state::AppState, storage::Storage};
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -64,9 +67,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = routes::router(state);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
+    let shutdown = shutdown_signal()?;
     info!("listening on {}", listener.local_addr()?);
 
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    let (stop, stopped) = oneshot::channel();
+    let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async move {
+            let _shutdown = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    let signal = tokio::select! {
+        result = &mut server => return Ok(result?),
+        signal = shutdown => signal?,
+    };
 
+    info!(signal, "stopping listener and draining uploads");
+    let _sent = stop.send(());
+    // A client can stop sending a multipart body without closing its connection.
+    tokio::time::timeout(DRAIN_TIMEOUT, server)
+        .await
+        .map_err(|_elapsed| io::Error::new(io::ErrorKind::TimedOut, "ingress drain timed out"))??;
+    info!("ingress shutdown complete");
     Ok(())
+}
+
+#[cfg(unix)]
+fn shutdown_signal() -> io::Result<impl Future<Output = io::Result<&'static str>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => Ok("SIGTERM"),
+            _ = interrupt.recv() => Ok("SIGINT"),
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> io::Result<impl Future<Output = io::Result<&'static str>>> {
+    Ok(async {
+        tokio::signal::ctrl_c().await?;
+        Ok("Ctrl-C")
+    })
 }
