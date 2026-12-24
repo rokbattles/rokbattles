@@ -7,6 +7,8 @@ mod game_localization_store;
 mod game_query_store;
 mod program_applications_store;
 mod reports_store;
+#[cfg(test)]
+mod stripe_reconcile;
 mod territory_planner_v2_store;
 
 pub use auth_store::{
