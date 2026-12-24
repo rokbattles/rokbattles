@@ -35,8 +35,8 @@ async fn receive(State(inbox): State<Inbox>, request: Request) -> Result<StatusC
     let (parts, body) = request.into_parts();
     let bytes = timeout(Duration::from_secs(5), to_bytes(body, MAX_BYTES))
         .await
-        .map_err(|_| INVALID)?
-        .map_err(|_| INVALID)?;
+        .map_err(|_error| INVALID)?
+        .map_err(|_error| INVALID)?;
     let now = DateTime::now();
     verify(&inbox.signing_key, &parts.headers, &bytes, now.timestamp_millis() / 1000)?;
     let Some(signal) = signal(&bytes, now)? else {
@@ -46,7 +46,7 @@ async fn receive(State(inbox): State<Inbox>, request: Request) -> Result<StatusC
     // The unique _id is the event ID. Redelivery must never reset a lease or a completed job.
     let outcome = timeout(Duration::from_secs(5), async { inbox.events.insert_one(signal).await })
         .await
-        .map_err(|_| RETRY)?;
+        .map_err(|_error| RETRY)?;
     match outcome {
         Ok(_) => Ok(StatusCode::NO_CONTENT),
         Err(error) if crate::db::is_duplicate_key(&error) => Ok(StatusCode::NO_CONTENT),
@@ -65,7 +65,7 @@ fn verify(key: &hmac::Key, headers: &HeaderMap, body: &[u8], now: i64) -> Result
     let timestamp = times.next().ok_or(INVALID)?;
     if times.next().is_some()
         || !timestamp.bytes().all(|b| b.is_ascii_digit())
-        || now.abs_diff(timestamp.parse().map_err(|_| INVALID)?) > 300
+        || now.abs_diff(timestamp.parse().map_err(|_error| INVALID)?) > 300
     {
         return Err(INVALID);
     }
@@ -75,9 +75,9 @@ fn verify(key: &hmac::Key, headers: &HeaderMap, body: &[u8], now: i64) -> Result
     let signed = [timestamp.as_bytes(), b".", body].concat();
     for (_, value) in fields.filter(|(name, value)| *name == "v1" && value.len() == 64) {
         let mut tag = [0u8; 32];
-        for (slot, hex) in tag.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
-            *slot = u8::from_str_radix(std::str::from_utf8(hex).map_err(|_| INVALID)?, 16)
-                .map_err(|_| INVALID)?;
+        for (slot, hex) in tag.iter_mut().zip(value.as_bytes().as_chunks::<2>().0) {
+            *slot = u8::from_str_radix(std::str::from_utf8(hex).map_err(|_error| INVALID)?, 16)
+                .map_err(|_error| INVALID)?;
         }
         if hmac::verify(key, &signed, &tag).is_ok() {
             return Ok(());
@@ -115,7 +115,7 @@ fn identifier<'a>(id: &'a str, prefix: &str) -> Result<&'a str, StatusCode> {
 }
 
 fn signal(bytes: &[u8], now: DateTime) -> Result<Option<Document>, StatusCode> {
-    let event: Event = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let event: Event = serde_json::from_slice(bytes).map_err(|_error| INVALID)?;
     if event.livemode || event.account.is_some() || event.context.is_some() {
         return Err(INVALID);
     }
