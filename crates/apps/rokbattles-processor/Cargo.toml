@@ -26,4 +26,5 @@ mimalloc = { workspace = true, features = ["secure"] }
 workspace = true
 
 [dev-dependencies]
+rokbattles-mail-codec = { path = "../../common/rokbattles-mail-codec", features = ["write"] }
 rustc-hash.workspace = true
