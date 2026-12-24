@@ -298,4 +298,54 @@ mod tests {
 
         assert!(matches!(result, Err(JobsError::MissingDatabase)));
     }
+
+    #[tokio::test]
+    async fn combat_lab_propagates_pairing_failure_after_scoring() {
+        let scored = std::cell::Cell::new(false);
+        let result = run_combat_lab_cycle(
+            async {
+                scored.set(true);
+                Ok(())
+            },
+            async {
+                assert!(scored.get(), "pairings started before scoring completed");
+                Err::<(), _>(JobsError::InvalidDrastcData("missing score".into()))
+            },
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(JobsError::InvalidDrastcData(reason)) if reason == "missing score")
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_pairings_release_the_job_for_the_next_cycle() {
+        let accepting_jobs = RwLock::new(true);
+        let lock = Mutex::new(());
+        let mut stages = Vec::new();
+
+        run_job(&accepting_jobs, &lock, || {
+            run_combat_lab_cycle(ready(Ok(())), async {
+                stages.push("failed pairings");
+                lock.try_lock().expect_err("pairings must exclude overlapping ticks");
+                accepting_jobs.try_write().expect_err("shutdown must wait for pairings");
+                Err::<(), _>(JobsError::MissingCombatLabCommanders)
+            })
+        })
+        .await;
+
+        run_job(&accepting_jobs, &lock, || async {
+            run_combat_lab_cycle(ready(Ok(())), async {
+                stages.push("successful pairings");
+                Ok(())
+            })
+            .await
+            .expect("second cycle succeeds");
+            Ok(())
+        })
+        .await;
+        assert_eq!(stages, ["failed pairings", "successful pairings"]);
+        *accepting_jobs.try_write().expect("shutdown can close admission") = false;
+    }
 }
