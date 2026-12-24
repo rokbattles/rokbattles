@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ReportEntryList } from "@/components/report/report-entry-list";
+import { ReportBattles } from "@/components/report/report-battles";
 import { ReportLoadingState } from "@/components/report/report-loading-state";
 import { ReportOverviewCard } from "@/components/report/report-overview-card";
 import { ReportStatusMessage } from "@/components/report/report-status-message";
@@ -89,7 +89,7 @@ export function ReportView({ id }: ReportViewProps) {
               <Divider />
             </>
           ) : null}
-          <ReportEntryList key={normalizedId} entries={entries} />
+          <ReportBattles key={normalizedId} entries={entries} />
         </div>
       )}
     </section>
