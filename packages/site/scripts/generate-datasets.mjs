@@ -1,3 +1,4 @@
+// Use pnpm -F @rokbattles/site generate:datasets --check to verify outputs without writing.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,8 +14,12 @@ const isYamlFile = (name) => {
   return ext === ".yaml";
 };
 
-const parseYaml = (raw) => {
+const parseYaml = (name, raw) => {
   const docs = parseAllDocuments(raw);
+
+  for (const doc of docs) {
+    if (doc.errors.length) throw new Error(`${name}: ${doc.errors[0].message}`);
+  }
 
   if (docs.length === 0) return null;
   if (docs.length === 1) return docs[0]?.toJSON?.() ?? null;
@@ -24,25 +29,48 @@ const parseYaml = (raw) => {
 
 const toJsonName = (yamlName) => `${path.basename(yamlName, path.extname(yamlName))}.json`;
 
-async function generate() {
-  await mkdir(outputDir, { recursive: true });
-
+async function generate(check) {
   const entries = await readdir(datasetsDir, { withFileTypes: true });
   const yamlNames = entries.filter((e) => e.isFile() && isYamlFile(e.name)).map((e) => e.name);
 
-  await Promise.all(
+  // Validate the entire input set before replacing any working generated files.
+  const outputs = await Promise.all(
     yamlNames.map(async (name) => {
       const raw = await readFile(path.join(datasetsDir, name), "utf8");
-      const parsed = parseYaml(raw);
-      await writeFile(
-        path.join(outputDir, toJsonName(name)),
-        `${JSON.stringify(parsed)}\n`,
-        "utf8"
-      );
+      const json = `${JSON.stringify(parseYaml(name, raw))}\n`;
+      return { file: path.join(outputDir, toJsonName(name)), json };
     })
   );
+
+  if (check) {
+    const stale = [];
+    for (const { file, json } of outputs) {
+      try {
+        if ((await readFile(file, "utf8")) === json) continue;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      stale.push(path.basename(file));
+    }
+    if (stale.length) {
+      console.error(
+        `Missing or outdated: ${stale.join(", ")}. Run pnpm -F @rokbattles/site generate:datasets`
+      );
+      process.exitCode = 1;
+      return;
+    }
+  } else {
+    await mkdir(outputDir, { recursive: true });
+    await Promise.all(outputs.map(({ file, json }) => writeFile(file, json, "utf8")));
+  }
 
   console.log("Success");
 }
 
-await generate();
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length && args[0] !== "--check")) {
+  console.error("Usage: pnpm -F @rokbattles/site generate:datasets [--check]");
+  process.exitCode = 1;
+} else {
+  await generate(args[0] === "--check");
+}
