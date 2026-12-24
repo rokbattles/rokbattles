@@ -30,6 +30,9 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 yaml_serde.workspace = true
 
 [dev-dependencies]
+rokbattles-mail-codec = { path = "../../common/rokbattles-mail-codec", features = ["read", "write"] }
+rokbattles-mail-processor-duelbattle2 = { path = "../../common/rokbattles-mail-processor-duelbattle2" }
+rokbattles-mail-registry = { path = "../../common/rokbattles-mail-registry" }
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 
