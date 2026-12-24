@@ -73,3 +73,6 @@ fn processor() -> Processor {
         Box::new(battle_results::BattleResultsExtractor::new()),
     ])
 }
+
+#[cfg(test)]
+mod section_timing;
