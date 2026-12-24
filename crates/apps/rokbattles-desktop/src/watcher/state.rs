@@ -156,6 +156,13 @@ impl WatcherState {
         self.finish_attempt(&item.path);
 
         if let Some(pending) = self.uploads.pending.get(&item.path) {
+            // The capture budget can defer a reserved source without reading it.
+            // Its durable row is still current, but it needs a new schedule entry.
+            if pending == &item {
+                self.schedule(&item);
+                return;
+            }
+
             let old = schedule_key(pending);
             self.ready.remove(&old);
             self.prepared_ready.remove(&old);
@@ -872,5 +879,30 @@ mod tests {
         restored.flush(&db).expect("explicit removal of last directory");
 
         assert!(db.load().expect("cancelled work saved").pending.is_empty());
+    }
+
+    #[test]
+    fn deferred_reads_release_reservations_without_rewriting_pending_rows() {
+        let dir = tempfile::tempdir().expect("state directory");
+        let db = UploadDb::open(dir.path()).expect("database");
+        let mut state = WatcherState::new(UploadStore::default());
+        let mut source = item("mail/Persistent.Mail.1");
+        source.attempts = 2;
+        source.not_before_ms = Some(1000);
+        state.enqueue_upload(source);
+        state.flush(&db).expect("durable source");
+
+        let deferred = state.next_preparation(1000).expect("reserved");
+        state.requeue_upload(deferred);
+        assert!(state.changes.is_empty());
+        assert!(state.next_preparation(999).is_none());
+        let retried = state.next_preparation(1000).expect("rescheduled");
+        assert_eq!(retried.attempts, 2);
+        state.retry_upload(retried, 1000);
+        state.flush(&db).expect("real retry");
+        assert_eq!(
+            db.load().expect("restore").pending.values().next().expect("source").attempts,
+            3
+        );
     }
 }

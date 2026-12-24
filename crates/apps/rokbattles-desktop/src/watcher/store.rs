@@ -53,7 +53,7 @@ pub(crate) struct UploadStore {
 }
 
 /// A source awaiting acknowledgement, including requests in progress.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QueuedUpload {
     pub(crate) path: String,
     /// Last observed signature. Captured bytes may outlive this source path.
