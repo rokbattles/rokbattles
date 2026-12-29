@@ -772,6 +772,95 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires disposable local MongoDB on port 27047"]
+    async fn duplicate_and_late_workers_preserve_the_current_gathering_report() {
+        use std::{num::NonZeroUsize, time::Duration};
+
+        use crate::storage::{STATUS_PROCESSED, STATUS_REPROCESS};
+
+        let uri = "mongodb://127.0.0.1:27047/?directConnection=true&serverSelectionTimeoutMS=2000";
+        let config = Config {
+            mongo_uri: uri.into(),
+            batch_size: 2,
+            concurrency: 2,
+            cpu_concurrency: NonZeroUsize::MIN,
+            idle_sleep: Duration::ZERO,
+        };
+        let client = mongodb::Client::with_uri_str(uri).await.expect("local client");
+        let db = client.database(&format!("processor_versions_{}", ObjectId::new()));
+        let raw = db.collection::<Document>("g_rok_mails");
+        let reports = db.collection::<Document>(MailType::Rss.collection_name());
+        let storage = Storage::new(db.clone());
+        storage.ensure_indexes().await.expect("indexes");
+        let pool = CpuPool::new(config.cpu_concurrency);
+
+        let mut input = json!({
+            "id": "mail-1", "time": 1234, "receiver": "player_42", "serverId": 55, "type": "Rss",
+            "body": { "content": {
+                "ResType": 2, "ResValue": 10, "talentAdd": 1, "Time": 1234, "Level": 8,
+                "Pos": { "X": 7, "Y": 9 }
+            }}
+        });
+        let original = raw_mail_from_bytes(&rokbattles_mail_codec::encode(&input).expect("encode"));
+        raw.insert_one(document_from_raw(&original)).await.expect("pending");
+        // Two workers can observe the same source before either acknowledges it.
+        let duplicate = storage
+            .find_pending(1)
+            .await
+            .expect("queue")
+            .try_next()
+            .await
+            .expect("read")
+            .expect("pending document");
+        assert_eq!(process_batch(&storage, &config, &pool).await.expect("first poll"), 1);
+        assert_eq!(
+            process_document(&storage, &pool, duplicate.clone()).await.expect("duplicate"),
+            ProcessOutcome::Stale,
+        );
+        assert_eq!(process_batch(&storage, &config, &pool).await.expect("empty poll"), 0);
+
+        // Queue a larger replacement and let the old worker finish last.
+        input["body"]["content"]["ResValue"] = json!(20);
+        input["body"]["content"]["ResCollectCrystal"] = json!(5);
+        let mut current =
+            raw_mail_from_bytes(&rokbattles_mail_codec::encode(&input).expect("encode"));
+        current.id = original.id;
+        current.status = STATUS_REPROCESS.into();
+        assert!(current.size > original.size);
+        let key = doc! { "_id": original.id };
+        raw.replace_one(key.clone(), document_from_raw(&current)).await.expect("requeue");
+        let old = observed_version(&duplicate);
+        assert!(
+            !storage
+                .mark_error(&original.id, old.checksum.as_ref(), old.size.as_ref(), DateTime::now())
+                .await
+                .expect("stale error")
+        );
+        assert_eq!(process_batch(&storage, &config, &pool).await.expect("reprocess"), 1);
+        assert_eq!(
+            process_document(&storage, &pool, duplicate).await.expect("late completion"),
+            ProcessOutcome::Stale,
+        );
+
+        let source = raw.find_one(key).await.expect("source").expect("stored");
+        assert_eq!(source.get_str("status").expect("status"), STATUS_PROCESSED);
+        assert_eq!(reports.count_documents(doc! {}).await.expect("count"), 1);
+        let report = reports
+            .find_one(doc! {"metadata.mail_id": "mail-1"})
+            .await
+            .expect("lookup")
+            .expect("report");
+        let metadata = report.get_document("metadata").expect("metadata");
+        assert_eq!(metadata.get_str("source_checksum").expect("checksum"), current.checksum);
+        assert_eq!(metadata.get_i64("source_size").expect("size"), current.size);
+        assert_eq!(
+            report.get_document("rss").expect("rss").get_i64("rss_value").expect("amount"),
+            20
+        );
+        db.drop().await.expect("remove test database");
+    }
+
+    #[tokio::test]
     async fn blocking_preparation_preserves_invalid_mail_errors() {
         let pool = CpuPool::new(std::num::NonZeroUsize::new(1).unwrap());
         let mut raw = raw_mail_from_bytes(b"invalid");
