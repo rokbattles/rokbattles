@@ -440,7 +440,7 @@ fn complete_preparation(
     }
 
     for item in batch.deferred {
-        state.requeue_upload(item);
+        state.defer_preparation(&item.path);
     }
 
     if captured > 0 || !unsupported.is_empty() {

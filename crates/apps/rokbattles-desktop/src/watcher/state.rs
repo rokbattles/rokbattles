@@ -152,6 +152,16 @@ impl WatcherState {
         self.in_flight_ids.remove(upload_key(path));
     }
 
+    /// An unread reservation has no new signature, deadline or attempt count to persist.
+    pub(crate) fn defer_preparation(&mut self, path: &str) {
+        self.finish_attempt(path);
+
+        // Use the current record in case the directory was removed and added again.
+        if let Some(pending) = self.uploads.pending.get(path) {
+            self.ready.insert(schedule_key(pending));
+        }
+    }
+
     pub(crate) fn requeue_upload(&mut self, item: QueuedUpload) {
         self.finish_attempt(&item.path);
 
@@ -872,5 +882,30 @@ mod tests {
         restored.flush(&db).expect("explicit removal of last directory");
 
         assert!(db.load().expect("cancelled work saved").pending.is_empty());
+    }
+
+    #[test]
+    fn deferred_reads_release_reservations_without_rewriting_pending_rows() {
+        let dir = tempfile::tempdir().expect("state directory");
+        let db = UploadDb::open(dir.path()).expect("database");
+        let mut state = WatcherState::new(UploadStore::default());
+        let mut source = item("mail/Persistent.Mail.1");
+        source.attempts = 2;
+        source.not_before_ms = Some(1000);
+        state.enqueue_upload(source);
+        state.flush(&db).expect("durable source");
+
+        let deferred = state.next_preparation(1000).expect("reserved");
+        state.defer_preparation(&deferred.path);
+        assert!(state.changes.is_empty());
+        assert!(state.next_preparation(999).is_none());
+        let retried = state.next_preparation(1000).expect("rescheduled");
+        assert_eq!(retried.attempts, 2);
+        state.retry_upload(retried, 1000);
+        state.flush(&db).expect("real retry");
+        assert_eq!(
+            db.load().expect("restore").pending.values().next().expect("source").attempts,
+            3
+        );
     }
 }
