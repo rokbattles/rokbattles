@@ -16,7 +16,7 @@ use futures::{TryStream, TryStreamExt};
 use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
-    options::{FindOneOptions, FindOptions},
+    options::FindOneOptions,
 };
 use rokbattles_bson::{bson_to_f64, bson_to_i64};
 use rustc_hash::FxHashMap;
@@ -227,11 +227,12 @@ async fn rankings_response(
     let collection = season.rankings.clone_with_type::<RawCombatLabRankingDocument>();
     let cursor = collection
         .find(season.rankings_filter())
-        .with_options(rankings_find_options(request))
+        .projection(rankings_projection())
         .await
         .map_err(internal_mongo)?;
-    let documents: Vec<RawCombatLabRankingDocument> =
+    let mut documents: Vec<RawCombatLabRankingDocument> =
         cursor.try_collect().await.map_err(internal_mongo)?;
+    request.sort(&mut documents);
 
     Ok((
         StatusCode::OK,
@@ -271,15 +272,15 @@ impl RankingsSort {
         }
     }
 
-    fn mongo_path(self) -> &'static str {
+    fn score(self, score: &RawCombatLabRankingScore) -> f64 {
         match self {
-            Self::Overall => "drastc.overall",
-            Self::Damage => "drastc.breakdown.damage.score",
-            Self::Rage => "drastc.breakdown.rage.score",
-            Self::Assist => "drastc.breakdown.assist.score",
-            Self::Sustainability => "drastc.breakdown.sustainability.score",
-            Self::Trade => "drastc.breakdown.trade.score",
-            Self::Consistency => "drastc.breakdown.consistency.score",
+            Self::Overall => score.overall,
+            Self::Damage => score.breakdown.damage.score,
+            Self::Rage => score.breakdown.rage.score,
+            Self::Assist => score.breakdown.assist.score,
+            Self::Sustainability => score.breakdown.sustainability.score,
+            Self::Trade => score.breakdown.trade.score,
+            Self::Consistency => score.breakdown.consistency.score,
         }
     }
 }
@@ -298,12 +299,25 @@ impl RankingsDirection {
             _ => None,
         }
     }
+}
 
-    fn mongo_order(self) -> i32 {
-        match self {
-            Self::Ascending => 1,
-            Self::Descending => -1,
-        }
+impl RankingsRequest {
+    // All rows are returned. Sorting the projected values in place avoids
+    // buffering the larger score documents for a blocking sort in MongoDB.
+    fn sort(self, documents: &mut [RawCombatLabRankingDocument]) {
+        documents.sort_unstable_by(|left, right| {
+            let a = self.sort_by.score(&left.drastc);
+            let b = self.sort_by.score(&right.drastc);
+            // As in MongoDB, NaN sorts before other numbers and signed zeros tie.
+            let order = a.partial_cmp(&b).unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()));
+            let order = match self.direction {
+                RankingsDirection::Ascending => order,
+                RankingsDirection::Descending => order.reverse(),
+            };
+            order
+                .then_with(|| left.primary_commander_id.cmp(&right.primary_commander_id))
+                .then_with(|| left.secondary_commander_id.cmp(&right.secondary_commander_id))
+        });
     }
 }
 
@@ -316,14 +330,6 @@ fn parse_rankings_request(params: &FxHashMap<String, String>) -> Result<Rankings
             .ok_or_else(|| ApiError::bad_request("Invalid direction"))
     })?;
     Ok(RankingsRequest { sort_by, direction })
-}
-
-fn rankings_find_options(request: RankingsRequest) -> FindOptions {
-    let mut sort = Document::new();
-    sort.insert(request.sort_by.mongo_path(), request.direction.mongo_order());
-    sort.insert("primary_commander_id", 1);
-    sort.insert("secondary_commander_id", 1);
-    FindOptions::builder().projection(rankings_projection()).sort(sort).build()
 }
 
 fn rankings_projection() -> Document {
@@ -705,50 +711,75 @@ mod tests {
         }
     }
 
+    fn ranking(primary: i64, millis: i64) -> RawCombatLabRankingDocument {
+        mongodb::bson::from_document::<RawCombatLabRankingDocument>(doc! {
+            "primary_commander_id": primary,
+            "secondary_commander_id": 7,
+            "refreshed_at": DateTime::from_millis(millis),
+            "drastc": {
+                "overall": 7.5,
+                "confidence": { "score": 8.0, "unique_governors": 12, "effective_governors": 9.5 },
+                "breakdown": {
+                    "damage": { "score": 1.0 }, "rage": { "score": 2.0 },
+                    "assist": { "score": 3.0 }, "sustainability": { "score": 4.0 },
+                    "trade": { "score": 5.0 }, "consistency": { "score": 6.0 },
+                },
+            },
+        })
+        .expect("ranking document")
+    }
+
     #[test]
     fn rankings_sort_by_requested_score_then_both_commander_ids() {
-        let check = |params: FxHashMap<String, String>, path: &str, direction: i32| {
-            let request = parse_rankings_request(&params).expect("rankings query");
-            let options = rankings_find_options(request);
-            // MongoDB applies sort keys in insertion order.
-            assert_eq!(
-                options.sort.expect("sort").into_iter().collect::<Vec<_>>(),
-                [
-                    (path.to_string(), Bson::Int32(direction)),
-                    ("primary_commander_id".into(), Bson::Int32(1)),
-                    ("secondary_commander_id".into(), Bson::Int32(1)),
-                ]
-            );
-            assert_eq!(options.projection.expect("projection").get_i32(path), Ok(1));
+        let mut documents = [ranking(3, 0), ranking(2, 0), ranking(1, 0), ranking(1, 0)];
+        documents[3].secondary_commander_id = 5;
+        documents[0].drastc.overall = 9.0;
+        let ids = |rows: &[RawCombatLabRankingDocument]| {
+            rows.iter()
+                .map(|row| (row.primary_commander_id, row.secondary_commander_id))
+                .collect::<Vec<_>>()
         };
-        check(FxHashMap::default(), "drastc.overall", -1);
-        for category in ["damage", "rage", "assist", "sustainability", "trade", "consistency"] {
+        parse_rankings_request(&FxHashMap::default())
+            .expect("default ranking")
+            .sort(&mut documents);
+        assert_eq!(ids(&documents), [(3, 7), (1, 5), (1, 7), (2, 7)]);
+
+        for (name, score) in [
+            ("damage", 1.0),
+            ("rage", 2.0),
+            ("assist", 3.0),
+            ("sustainability", 4.0),
+            ("trade", 5.0),
+            ("consistency", 6.0),
+        ] {
             let params = FxHashMap::from_iter([
-                ("sort".into(), category.into()),
+                ("sort".into(), name.into()),
                 ("direction".into(), "asc".into()),
             ]);
-            check(params, &format!("drastc.breakdown.{category}.score"), 1);
+            let request = parse_rankings_request(&params).expect("rankings query");
+            assert!((request.sort_by.score(&documents[0].drastc) - score).abs() < 1e-9);
+            assert_eq!(
+                rankings_projection().get_i32(format!("drastc.breakdown.{name}.score")),
+                Ok(1)
+            );
+            request.sort(&mut documents);
+            assert_eq!(ids(&documents), [(1, 5), (1, 7), (2, 7), (3, 7)]);
         }
     }
 
     #[test]
-    fn rankings_preserve_cursor_order_and_report_the_latest_refresh() {
-        let ranking = |primary: i64, millis: i64| {
-            mongodb::bson::from_document::<RawCombatLabRankingDocument>(doc! {
-                "primary_commander_id": primary,
-                "secondary_commander_id": 7,
-                "refreshed_at": DateTime::from_millis(millis),
-                "drastc": {
-                    "overall": 7.5,
-                    "confidence": { "score": 8.0, "unique_governors": 12, "effective_governors": 9.5 },
-                    "breakdown": {
-                        "damage": { "score": 1.0 }, "rage": { "score": 2.0 },
-                        "assist": { "score": 3.0 }, "sustainability": { "score": 4.0 },
-                        "trade": { "score": 5.0 }, "consistency": { "score": 6.0 },
-                    },
-                },
-            }).expect("ranking document")
-        };
+    fn ascending_scores_order_nan_first_and_break_signed_zero_ties_by_id() {
+        let mut documents = [ranking(2, 0), ranking(3, 0), ranking(1, 0), ranking(4, 0)];
+        for (row, score) in documents.iter_mut().zip([-0.0, f64::NAN, 0.0, -1.0]) {
+            row.drastc.breakdown.damage.score = score;
+        }
+        RankingsRequest { sort_by: RankingsSort::Damage, direction: RankingsDirection::Ascending }
+            .sort(&mut documents);
+        assert_eq!(documents.map(|row| row.primary_commander_id), [3, 4, 1, 2]);
+    }
+
+    #[test]
+    fn rankings_preserve_sorted_order_and_report_the_latest_refresh() {
         let response = CombatLabRankingsResponse::from(vec![
             ranking(3, 1000),
             ranking(1, 3000),
