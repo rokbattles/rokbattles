@@ -114,14 +114,16 @@ impl DirScan {
     }
 }
 
+/// Returns whether this turn should also reconcile native watches, including
+/// retries for inaccessible directories in the last known configuration.
 pub(crate) fn refresh_watched_dirs(
     state: &mut WatcherState,
     now: Instant,
     read_dirs: &impl Fn() -> anyhow::Result<Option<Vec<PathBuf>>>,
     log: &impl Fn(String),
-) {
+) -> bool {
     if now.duration_since(state.dirs_last_read) < Duration::from_secs(2) {
-        return;
+        return false;
     }
 
     // Throttle failed reads too, so a broken config cannot flood the log.
@@ -129,10 +131,10 @@ pub(crate) fn refresh_watched_dirs(
 
     let dirs = match read_dirs() {
         Ok(Some(dirs)) => dirs,
-        Ok(None) => return,
+        Ok(None) => return true,
         Err(error) => {
             log(format!("Failed to read config: {error}"));
-            return;
+            return true;
         }
     };
 
@@ -141,6 +143,8 @@ pub(crate) fn refresh_watched_dirs(
     if removed > 0 {
         log(format!("Cancelled {removed} source(s) in directories no longer watched."));
     }
+
+    true
 }
 
 pub(crate) fn set_watched_dirs(
@@ -1033,9 +1037,19 @@ mod tests {
             anyhow::bail!("temporarily unreadable config");
         };
 
-        refresh_watched_dirs(&mut state, start, &read_dirs, &|_| {});
-        refresh_watched_dirs(&mut state, start + Duration::from_millis(1), &read_dirs, &|_| {});
-        refresh_watched_dirs(&mut state, start + Duration::from_secs(2), &read_dirs, &|_| {});
+        assert!(refresh_watched_dirs(&mut state, start, &read_dirs, &|_| {}));
+        assert!(!refresh_watched_dirs(
+            &mut state,
+            start + Duration::from_millis(1),
+            &read_dirs,
+            &|_| {}
+        ));
+        assert!(refresh_watched_dirs(
+            &mut state,
+            start + Duration::from_secs(2),
+            &read_dirs,
+            &|_| {}
+        ));
 
         assert_eq!(attempts.get(), 2);
     }

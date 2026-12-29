@@ -22,7 +22,7 @@ use mongodb::options::ClientOptions;
 use rokbattles_mail_reconstructor::MailReconstructor;
 use tracing::info;
 
-use crate::{config::Config, state::AppState, storage::Storage};
+use crate::{config::Config, error::DatabaseFailure, state::AppState, storage::Storage};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -40,18 +40,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let client_options = ClientOptions::parse(&config.mongo_uri).await?;
+    let client_options = ClientOptions::parse(&config.mongo_uri)
+        .await
+        .map_err(|error| DatabaseFailure::new("URI parsing", error))?;
     let db_name = client_options.default_database.clone().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "MongoDB URI must include a default database",
         )
     })?;
-    let client = mongodb::Client::with_options(client_options)?;
+    let client = mongodb::Client::with_options(client_options)
+        .map_err(|error| DatabaseFailure::new("client initialization", error))?;
     let db = client.database(&db_name);
 
     let storage = Storage::new(db);
-    storage.ensure_indexes().await?;
+    storage
+        .ensure_indexes()
+        .await
+        .map_err(|error| DatabaseFailure::new("mail index setup", error))?;
 
     let state = Arc::new(AppState { config, storage, mail_reconstructor });
 

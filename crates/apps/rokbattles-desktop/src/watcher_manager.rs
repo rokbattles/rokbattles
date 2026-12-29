@@ -530,6 +530,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_reset_leaves_the_watcher_stopped_until_the_user_toggles_it() {
+        let owners = Arc::new(Owners::default());
+        let start_owners = Arc::clone(&owners);
+        let (report, mut messages) = mpsc::unbounded_channel();
+        let manager = WatcherManager::with_services(
+            move || owner(Arc::clone(&start_owners)),
+            || anyhow::bail!("fixture reset failure"),
+            |_| {},
+            move |message| report.send(message).expect("record diagnostic"),
+        );
+        wait_status(&manager, WatcherStatus::Running).await;
+
+        let error = manager.reprocess().await.expect_err("reset must fail");
+        assert!(error.contains("fixture reset failure"));
+        assert_eq!(messages.try_recv().expect("reported error"), error);
+        assert_eq!(manager.status(), WatcherStatus::Failed);
+        assert_eq!(owners.active.load(Ordering::SeqCst), 0);
+        assert_eq!(owners.starts.load(Ordering::SeqCst), 1);
+
+        manager.toggle().await.expect("resume from failed state");
+        wait_status(&manager, WatcherStatus::Running).await;
+        assert_eq!(owners.starts.load(Ordering::SeqCst), 2);
+        manager.toggle().await.expect("pause replacement");
+        assert_eq!(manager.status(), WatcherStatus::Paused);
+        assert_eq!(owners.active.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_final_save_blocks_reset_and_installation_but_exit_reports_the_failure() {
+        let (report, mut messages) = mpsc::unbounded_channel();
+        let manager = WatcherManager::with_services(
+            || {
+                WatcherTask::spawn(|mut shutdown, ready| async move {
+                    ready.send(()).expect("signal readiness");
+                    shutdown.wait_for(|stopping| *stopping).await.expect("stop requested");
+                    anyhow::bail!("fixture final save failure")
+                })
+            },
+            || panic!("must not reset after a failed save"),
+            |_| {},
+            move |message| report.send(message).expect("record diagnostic"),
+        );
+        let exiting = manager.exit_signal();
+        wait_status(&manager, WatcherStatus::Running).await;
+
+        let error = manager.reprocess().await.expect_err("stop failed before reset");
+        assert!(error.contains("fixture final save failure"));
+        assert_eq!(messages.try_recv().expect("reported error"), error);
+        assert_eq!(manager.status(), WatcherStatus::Failed);
+
+        manager.start().await.expect("start before update");
+        wait_status(&manager, WatcherStatus::Running).await;
+        let error = manager
+            .install_update(
+                || panic!("must not install after a failed save"),
+                || panic!("must not restart after a failed save"),
+            )
+            .await
+            .expect_err("stop failed before installation");
+        assert!(error.contains("fixture final save failure"));
+        assert_eq!(messages.try_recv().expect("reported error"), error);
+        assert_eq!(manager.status(), WatcherStatus::Failed);
+        assert!(!*exiting.borrow());
+        assert!(!manager.exit_ready());
+
+        manager.start().await.expect("start before exit");
+        wait_status(&manager, WatcherStatus::Running).await;
+        manager.exit().await.expect("exit after joining the failed worker");
+        assert!(
+            messages.try_recv().expect("reported error").contains("fixture final save failure")
+        );
+        assert!(*exiting.borrow());
+        assert!(manager.exit_ready());
+        assert_eq!(manager.status(), WatcherStatus::Exiting);
+    }
+
+    #[tokio::test]
     async fn timed_out_stop_retains_ownership_until_join_before_reset_or_replacement() {
         let owners = Arc::new(Owners::default());
         let start_owners = Arc::clone(&owners);

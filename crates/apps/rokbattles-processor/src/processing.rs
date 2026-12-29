@@ -772,6 +772,95 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires disposable local MongoDB on port 27047"]
+    async fn duplicate_and_late_workers_preserve_the_current_gathering_report() {
+        use std::{num::NonZeroUsize, time::Duration};
+
+        use crate::storage::{STATUS_PROCESSED, STATUS_REPROCESS};
+
+        let uri = "mongodb://127.0.0.1:27047/?directConnection=true&serverSelectionTimeoutMS=2000";
+        let config = Config {
+            mongo_uri: uri.into(),
+            batch_size: 2,
+            concurrency: 2,
+            cpu_concurrency: NonZeroUsize::MIN,
+            idle_sleep: Duration::ZERO,
+        };
+        let client = mongodb::Client::with_uri_str(uri).await.expect("local client");
+        let db = client.database(&format!("processor_versions_{}", ObjectId::new()));
+        let raw = db.collection::<Document>("g_rok_mails");
+        let reports = db.collection::<Document>(MailType::Rss.collection_name());
+        let storage = Storage::new(db.clone());
+        storage.ensure_indexes().await.expect("indexes");
+        let pool = CpuPool::new(config.cpu_concurrency);
+
+        let mut input = json!({
+            "id": "mail-1", "time": 1234, "receiver": "player_42", "serverId": 55, "type": "Rss",
+            "body": { "content": {
+                "ResType": 2, "ResValue": 10, "talentAdd": 1, "Time": 1234, "Level": 8,
+                "Pos": { "X": 7, "Y": 9 }
+            }}
+        });
+        let original = raw_mail_from_bytes(&rokbattles_mail_codec::encode(&input).expect("encode"));
+        raw.insert_one(document_from_raw(&original)).await.expect("pending");
+        // Two workers can observe the same source before either acknowledges it.
+        let duplicate = storage
+            .find_pending(1)
+            .await
+            .expect("queue")
+            .try_next()
+            .await
+            .expect("read")
+            .expect("pending document");
+        assert_eq!(process_batch(&storage, &config, &pool).await.expect("first poll"), 1);
+        assert_eq!(
+            process_document(&storage, &pool, duplicate.clone()).await.expect("duplicate"),
+            ProcessOutcome::Stale,
+        );
+        assert_eq!(process_batch(&storage, &config, &pool).await.expect("empty poll"), 0);
+
+        // Queue a larger replacement and let the old worker finish last.
+        input["body"]["content"]["ResValue"] = json!(20);
+        input["body"]["content"]["ResCollectCrystal"] = json!(5);
+        let mut current =
+            raw_mail_from_bytes(&rokbattles_mail_codec::encode(&input).expect("encode"));
+        current.id = original.id;
+        current.status = STATUS_REPROCESS.into();
+        assert!(current.size > original.size);
+        let key = doc! { "_id": original.id };
+        raw.replace_one(key.clone(), document_from_raw(&current)).await.expect("requeue");
+        let old = observed_version(&duplicate);
+        assert!(
+            !storage
+                .mark_error(&original.id, old.checksum.as_ref(), old.size.as_ref(), DateTime::now())
+                .await
+                .expect("stale error")
+        );
+        assert_eq!(process_batch(&storage, &config, &pool).await.expect("reprocess"), 1);
+        assert_eq!(
+            process_document(&storage, &pool, duplicate).await.expect("late completion"),
+            ProcessOutcome::Stale,
+        );
+
+        let source = raw.find_one(key).await.expect("source").expect("stored");
+        assert_eq!(source.get_str("status").expect("status"), STATUS_PROCESSED);
+        assert_eq!(reports.count_documents(doc! {}).await.expect("count"), 1);
+        let report = reports
+            .find_one(doc! {"metadata.mail_id": "mail-1"})
+            .await
+            .expect("lookup")
+            .expect("report");
+        let metadata = report.get_document("metadata").expect("metadata");
+        assert_eq!(metadata.get_str("source_checksum").expect("checksum"), current.checksum);
+        assert_eq!(metadata.get_i64("source_size").expect("size"), current.size);
+        assert_eq!(
+            report.get_document("rss").expect("rss").get_i64("rss_value").expect("amount"),
+            20
+        );
+        db.drop().await.expect("remove test database");
+    }
+
+    #[tokio::test]
     async fn blocking_preparation_preserves_invalid_mail_errors() {
         let pool = CpuPool::new(std::num::NonZeroUsize::new(1).unwrap());
         let mut raw = raw_mail_from_bytes(b"invalid");
@@ -858,6 +947,7 @@ mod tests {
         let mut raw = raw_mail_from_bytes(b"anything");
         raw.algorithm = "gzip".to_string();
         let error = decode_mail_binary(&raw).unwrap_err();
+        assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::UnsupportedCompression(value) if value == "gzip"));
     }
 
@@ -866,6 +956,7 @@ mod tests {
         let mut raw = raw_mail_from_bytes(b"anything");
         raw.size = -1;
         let error = decode_mail_binary(&raw).unwrap_err();
+        assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::InvalidSize(-1)));
     }
 
@@ -874,6 +965,7 @@ mod tests {
         let mut raw = raw_mail_from_bytes(b"anything");
         raw.size += 1;
         let error = decode_mail_binary(&raw).unwrap_err();
+        assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::SizeMismatch { expected: 9, actual: 8 }));
     }
 
@@ -892,6 +984,7 @@ mod tests {
         let mut raw = raw_mail_from_bytes(b"anything");
         raw.binary = vec![1, 2, 3];
         let error = decode_mail_binary(&raw).unwrap_err();
+        assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::Decompress(_)));
     }
 
@@ -899,6 +992,7 @@ mod tests {
     fn decode_mail_binary_rejects_invalid_binary_mail() {
         let raw = raw_mail_from_bytes(&[]);
         let error = decode_mail_binary(&raw).unwrap_err();
+        assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::BinaryDecode(_)));
     }
 
@@ -907,6 +1001,7 @@ mod tests {
         let bytes = native_file(&[0x01, 1]);
         let raw = raw_mail_from_bytes(&bytes);
         let error = prepare_processed_document(&raw).unwrap_err();
+        assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::InvalidMailPayload(_)));
     }
 
@@ -947,6 +1042,25 @@ mod tests {
     }
 
     #[test]
+    fn invalid_sections_keep_only_available_version_fields_for_error_updates() {
+        for section in ["metadata", "mail"] {
+            let mut doc = raw_document();
+            doc.insert(section, Bson::Null);
+            let observed = observed_version(&doc);
+            let error = prepare_document(doc).unwrap_err();
+            assert!(matches!(error, ProcessorError::MissingField(field) if field == section));
+            assert!(should_mark_error(&error));
+            if section == "metadata" {
+                assert_eq!(observed.checksum, None);
+                assert_eq!(observed.size, None);
+            } else {
+                assert_eq!(observed.checksum, Some(Bson::from("abc123")));
+                assert_eq!(observed.size, Some(Bson::Int64(3)));
+            }
+        }
+    }
+
+    #[test]
     fn observed_version_preserves_exact_bson_values() {
         let doc = doc! { "metadata": { "checksum": 7_i32, "size": "bad" } };
         let observed = observed_version(&doc);
@@ -955,9 +1069,37 @@ mod tests {
     }
 
     #[test]
-    fn should_mark_error_for_unprocessable_mail() {
-        let err = ProcessorError::UnsupportedMailType("Unknown".to_string());
-        assert!(should_mark_error(&err));
+    fn registered_but_unprocessable_mail_is_marked_with_its_canonical_type() {
+        for (root, expected) in [
+            (json!({"type": "scoutreport"}), "ScoutReport"),
+            (json!({"type": "System", "body": {"subType": 26}}), "SystemBundle"),
+        ] {
+            let error = extract_mail_type(&root).unwrap_err();
+            assert!(should_mark_error(&error));
+            assert!(
+                matches!(error, ProcessorError::UnsupportedMailType(label) if label == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn missing_and_unknown_types_are_distinct_permanent_failures() {
+        let missing = extract_mail_type(&json!({})).unwrap_err();
+        assert!(matches!(missing, ProcessorError::InvalidMailPayload(_)));
+        assert!(should_mark_error(&missing));
+
+        let unknown = extract_mail_type(&json!({"type": 42})).unwrap_err();
+        assert!(should_mark_error(&unknown));
+        assert!(matches!(unknown, ProcessorError::UnsupportedMailType(label) if label == "42"));
+    }
+
+    #[tokio::test]
+    async fn closed_preparation_pool_leaves_mail_eligible_for_retry() {
+        let slots = tokio::sync::Semaphore::new(1);
+        slots.close();
+        let error = ProcessorError::from(slots.acquire().await.unwrap_err());
+        assert!(matches!(error, ProcessorError::PreparationPoolClosed(_)));
+        assert!(!should_mark_error(&error));
     }
 
     #[test]

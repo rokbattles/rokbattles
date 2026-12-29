@@ -1,3 +1,6 @@
+use std::collections::hash_map::Entry;
+
+use futures::{TryStream, TryStreamExt};
 use mongodb::bson::Bson;
 use rokbattles_bson::{bson_to_f64_loose, bson_to_i64_loose};
 use rustc_hash::FxHashMap;
@@ -10,6 +13,7 @@ use super::{
     },
 };
 use crate::{
+    error::ApiError,
     routes::governor::date_range::GovernorDateRange,
     time_utils::{date_key_utc, normalize_bson_timestamp_millis},
 };
@@ -93,16 +97,23 @@ impl DailyBucket {
     }
 }
 
-pub(crate) fn aggregate_resources(
-    mails: Vec<RssMailDocument>,
+/// Aggregate each projected document as its cursor batch arrives, without retaining
+/// the complete report history in memory.
+pub(crate) async fn aggregate_resources<S>(
+    mut mails: S,
     range: &GovernorDateRange,
-) -> AggregatedResources {
+) -> Result<AggregatedResources, ApiError>
+where
+    S: TryStream<Ok = RssMailDocument, Error = mongodb::error::Error> + Unpin,
+{
     let mut total_reports = 0;
     let mut crystals_gain = ResourceTotals::default();
     let mut resources: FxHashMap<i64, ResourceTotals> = FxHashMap::default();
-    let mut daily_buckets: FxHashMap<String, DailyBucket> = FxHashMap::default();
+    let mut daily_buckets: FxHashMap<i64, DailyBucket> = FxHashMap::default();
 
-    for mail in mails {
+    while let Some(mail) =
+        mails.try_next().await.map_err(|error| ApiError::internal(error.to_string()))?
+    {
         let Some(event_time_millis) = extract_event_time_millis(
             mail.metadata.as_ref().and_then(|metadata| metadata.mail_time.as_ref()),
         ) else {
@@ -113,18 +124,21 @@ pub(crate) fn aggregate_resources(
             continue;
         }
 
-        let Some(date_key) = date_key_utc(event_time_millis) else {
-            continue;
-        };
-
         let Some(rss) = mail.rss else {
             continue;
         };
 
+        // Format a UTC date only when opening a bucket, even for unordered reports.
+        let day = match daily_buckets.entry(event_time_millis.div_euclid(86_400_000)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(date) = date_key_utc(event_time_millis) else {
+                    continue;
+                };
+                entry.insert(DailyBucket::new(date))
+            }
+        };
         total_reports += 1;
-
-        let day =
-            daily_buckets.entry(date_key.clone()).or_insert_with(|| DailyBucket::new(date_key));
         day.reports += 1;
 
         if let Some(crystals_total) = extract_floor_non_negative_i64(rss.crystals_gain.as_ref())
@@ -162,12 +176,12 @@ pub(crate) fn aggregate_resources(
     let mut daily = daily_buckets.into_values().map(DailyBucket::into_response).collect::<Vec<_>>();
     daily.sort_by(|left, right| left.date.cmp(&right.date));
 
-    AggregatedResources {
+    Ok(AggregatedResources {
         total_reports,
         crystals_gain: crystals_gain.into_response(),
         resources,
         daily,
-    }
+    })
 }
 
 fn is_supported_rss_resource_type(resource_type: i64) -> bool {
@@ -247,8 +261,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn aggregate_resources_returns_crystals_field_and_id_resources() {
+    #[tokio::test]
+    async fn aggregate_resources_returns_crystals_field_and_id_resources() {
         let range = GovernorDateRange {
             start_millis: 1_735_689_600_000,
             end_millis: 1_735_862_400_000,
@@ -266,7 +280,10 @@ mod tests {
             build_mail(second_day_time_micros, 99, 999.0, 50.0, 0.0),
         ];
 
-        let aggregated = aggregate_resources(mails, &range);
+        let aggregated =
+            aggregate_resources(futures::stream::iter(mails.into_iter().map(Ok)), &range)
+                .await
+                .expect("reports should aggregate");
 
         assert_eq!(aggregated.total_reports, 4);
         assert_eq!(aggregated.crystals_gain.total, 23);
@@ -299,6 +316,43 @@ mod tests {
         assert_eq!(aggregated.daily[1].reports, 2);
         assert_eq!(aggregated.daily[1].crystals_gain, 3);
         assert_eq!(find_daily_total(&aggregated.daily[1], 4), Some(1850));
+    }
+
+    #[tokio::test]
+    async fn unordered_reports_share_a_bucket_up_to_the_utc_day_boundary() {
+        let start = 1_735_689_600_000_i64;
+        let midnight = start + 86_400_000;
+        let range = GovernorDateRange {
+            start_millis: start,
+            end_millis: midnight + 86_400_000,
+            start: "2025-01-01".to_string(),
+            end: "2025-01-02".to_string(),
+        };
+        let mails = [midnight, start, midnight + 1, midnight - 1, range.end_millis]
+            .map(|time| Ok(build_mail(time, 1, 1.0, 0.0, 0.0)));
+        let response =
+            aggregate_resources(futures::stream::iter(mails), &range).await.expect("days");
+        assert_eq!(response.total_reports, 4);
+        assert_eq!(response.daily.len(), 2);
+        assert_eq!(response.daily[0].date, range.start);
+        assert_eq!(response.daily[1].date, range.end);
+        assert!(response.daily.iter().all(|day| day.reports == 2));
+    }
+
+    #[tokio::test]
+    async fn aggregate_resources_propagates_cursor_errors_without_partial_totals() {
+        let range = GovernorDateRange {
+            start_millis: 1_735_689_600_000,
+            end_millis: 1_735_862_400_000,
+            start: "2025-01-01".to_string(),
+            end: "2025-01-02".to_string(),
+        };
+        let mails = futures::stream::iter([
+            Ok(build_mail(1_735_689_600_000, 1, 20.0, 0.0, 0.0)),
+            Err(mongodb::error::Error::custom("cursor interrupted")),
+        ]);
+
+        assert!(matches!(aggregate_resources(mails, &range).await, Err(ApiError::Internal(_))));
     }
 
     fn find_resource(

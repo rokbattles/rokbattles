@@ -7,6 +7,7 @@ import { reportUrlKeys } from "@/lib/report-url-keys";
 import {
   loadReportPage,
   normalizeReportFilters,
+  ReportFilterError,
   type ReportFilters,
   type ReportsSource,
   reportPageUrl,
@@ -69,9 +70,16 @@ export function useReportsPage<Row>(source?: ReportsSource) {
       .then((response) => {
         if (!signal.aborted) setPage({ url, receiver, search, response, loadedAt: new Date() });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!signal.aborted) {
-          setPage({ url, receiver, error: "Could not load reports. Please try again." });
+          setPage({
+            url,
+            receiver,
+            error:
+              error instanceof ReportFilterError
+                ? error.message
+                : "Could not load reports. Please try again.",
+          });
         }
       });
     return () => controller.abort();

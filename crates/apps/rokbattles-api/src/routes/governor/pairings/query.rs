@@ -56,9 +56,8 @@ pub(crate) fn parse_pairing_request(
     let PairingsRequest { range, exclude_activities, exclude_battles } =
         parse_pairings_request(params)?;
 
-    let primary_commander_id = parse_positive_required_i64(params, "primary", "Invalid pairing")?;
-    let secondary_commander_id =
-        parse_non_negative_required_i64(params, "secondary", "Invalid pairing")?;
+    let primary_commander_id = parse_required_commander_id(params, "primary", 1)?;
+    let secondary_commander_id = parse_required_commander_id(params, "secondary", 0)?;
 
     let loadout_key = params
         .get("loadoutKey")
@@ -176,79 +175,55 @@ fn opponent_rally_or_garrison_condition() -> Document {
 }
 
 fn parse_exclude_activities(raw: Option<&str>) -> Result<Vec<PairingsActivity>, ApiError> {
-    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(Vec::new());
-    };
-
-    let mut exclude_activities = Vec::new();
-
-    for value in raw.split(',').map(str::trim).filter(|value| !value.is_empty()) {
-        let parsed = match value {
-            "home" => PairingsActivity::Home,
-            "ark" => PairingsActivity::Ark,
-            "kvk" => PairingsActivity::Kvk,
-            "strife" => PairingsActivity::Strife,
-            _ => return Err(ApiError::bad_request("Invalid excludeActivities")),
-        };
-
-        if !exclude_activities.contains(&parsed) {
-            exclude_activities.push(parsed);
-        }
-    }
-
-    Ok(exclude_activities)
+    parse_unique_exclusions(raw, "Invalid excludeActivities", |value| match value {
+        "home" => Some(PairingsActivity::Home),
+        "ark" => Some(PairingsActivity::Ark),
+        "kvk" => Some(PairingsActivity::Kvk),
+        "strife" => Some(PairingsActivity::Strife),
+        _ => None,
+    })
 }
 
 fn parse_exclude_battles(raw: Option<&str>) -> Result<Vec<PairingsBattleType>, ApiError> {
-    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(Vec::new());
-    };
+    parse_unique_exclusions(raw, "Invalid excludeBattles", |value| match value {
+        "open-field" => Some(PairingsBattleType::OpenField),
+        "swarming" => Some(PairingsBattleType::Swarming),
+        "rally" => Some(PairingsBattleType::Rally),
+        "garrison" => Some(PairingsBattleType::Garrison),
+        _ => None,
+    })
+}
 
-    let mut exclude_battles = Vec::new();
+/// Parse comma-separated filters, retaining the first occurrence of each value.
+/// Both filter enums have only four variants, so a small Vec avoids a separate set.
+fn parse_unique_exclusions<T: PartialEq>(
+    raw: Option<&str>,
+    error: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Vec<T>, ApiError> {
+    let mut exclusions = Vec::new();
 
-    for value in raw.split(',').map(str::trim).filter(|value| !value.is_empty()) {
-        let parsed = match value {
-            "open-field" => PairingsBattleType::OpenField,
-            "swarming" => PairingsBattleType::Swarming,
-            "rally" => PairingsBattleType::Rally,
-            "garrison" => PairingsBattleType::Garrison,
-            _ => return Err(ApiError::bad_request("Invalid excludeBattles")),
-        };
-
-        if !exclude_battles.contains(&parsed) {
-            exclude_battles.push(parsed);
+    for value in raw.unwrap_or_default().split(',').map(str::trim).filter(|value| !value.is_empty())
+    {
+        let parsed = parse(value).ok_or_else(|| ApiError::bad_request(error))?;
+        if !exclusions.contains(&parsed) {
+            exclusions.push(parsed);
         }
     }
 
-    Ok(exclude_battles)
+    Ok(exclusions)
 }
 
-fn parse_positive_required_i64(
+fn parse_required_commander_id(
     params: &FxHashMap<String, String>,
     key: &str,
-    error: &str,
+    minimum: i64,
 ) -> Result<i64, ApiError> {
     params
         .get(key)
-        .map(String::as_str)
-        .map(str::trim)
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| ApiError::bad_request(error))
-}
-
-fn parse_non_negative_required_i64(
-    params: &FxHashMap<String, String>,
-    key: &str,
-    error: &str,
-) -> Result<i64, ApiError> {
-    params
-        .get(key)
-        .map(String::as_str)
-        .map(str::trim)
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value >= 0)
-        .ok_or_else(|| ApiError::bad_request(error))
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|value| *value >= minimum)
+        .ok_or_else(|| ApiError::bad_request("Invalid pairing"))
 }
 
 #[cfg(test)]
@@ -365,6 +340,54 @@ mod tests {
             "duel".to_string(),
         )]));
         request.expect_err("input should be rejected");
+    }
+
+    #[test]
+    fn filters_trim_and_ignore_empty_values_in_first_seen_order() {
+        let request = parse_pairings_request(&FxHashMap::from_iter([
+            ("excludeActivities".to_string(), "  , kvk, ark, kvk ,, home ".to_string()),
+            ("excludeBattles".to_string(), " , rally, open-field,,rally ".to_string()),
+        ]))
+        .expect("request");
+
+        assert_eq!(
+            request.exclude_activities,
+            vec![PairingsActivity::Kvk, PairingsActivity::Ark, PairingsActivity::Home]
+        );
+        assert_eq!(
+            request.exclude_battles,
+            vec![PairingsBattleType::Rally, PairingsBattleType::OpenField]
+        );
+    }
+
+    #[test]
+    fn empty_filter_lists_and_whitespace_commander_ids_preserve_behavior() {
+        let request = parse_pairing_request(&FxHashMap::from_iter([
+            ("primary".to_string(), " 123 ".to_string()),
+            ("secondary".to_string(), " 0 ".to_string()),
+            ("excludeActivities".to_string(), ", , ".to_string()),
+            ("excludeBattles".to_string(), " ".to_string()),
+        ]))
+        .expect("request");
+
+        assert_eq!((request.primary_commander_id, request.secondary_commander_id), (123, 0));
+        assert!(request.exclude_activities.is_empty());
+        assert!(request.exclude_battles.is_empty());
+    }
+
+    #[test]
+    fn filter_errors_keep_field_specific_messages() {
+        for (key, value) in [("excludeActivities", "ark,unknown"), ("excludeBattles", "rally,duel")]
+        {
+            let err = parse_pairings_request(&FxHashMap::from_iter([(
+                key.to_string(),
+                value.to_string(),
+            )]))
+            .expect_err("invalid filter");
+            assert!(
+                matches!(err, ApiError::BadRequest(message) if message == format!("Invalid {key}"))
+            );
+        }
     }
 
     #[test]

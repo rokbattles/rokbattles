@@ -13,8 +13,8 @@ use crate::{
     routes::governor::{
         date_range::GovernorDateRange,
         pairings::query::{
-            PairingsActivity, PairingsBattleType, build_excluded_activity_conditions,
-            build_excluded_battle_type_conditions,
+            PairingRequest, PairingsActivity, PairingsBattleType,
+            build_excluded_activity_conditions, build_excluded_battle_type_conditions,
         },
         store_utils::fetch_collection_documents,
     },
@@ -170,22 +170,28 @@ fn normalized_millis(tick: &str, fallback: Option<&str>) -> Document {
     } }
 }
 
-pub(crate) async fn fetch_pairings_mails(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PairingView {
+    Detail,
+    Matchups,
+    Performance,
+}
+
+pub(super) async fn fetch_pairings_mails(
     state: &Arc<AppState>,
     governor_id: i64,
-    range: &GovernorDateRange,
-    pairing: Option<(i64, i64)>,
-    exclude_activities: &[PairingsActivity],
-    exclude_battles: &[PairingsBattleType],
+    request: &PairingRequest,
+    view: PairingView,
 ) -> Result<Vec<Document>, ApiError> {
     let filter = build_pairings_mail_filter(
         governor_id,
-        range,
-        pairing,
-        exclude_activities,
-        exclude_battles,
+        &request.range,
+        Some((request.primary_commander_id, request.secondary_commander_id)),
+        &request.exclude_activities,
+        &request.exclude_battles,
     );
-    let options = FindOptions::builder().projection(pairings_projection()).build();
+    let projection = pairings_projection(view, request.loadout_key.is_some());
+    let options = FindOptions::builder().projection(projection).build();
 
     fetch_collection_documents(state.reports_store.battle_collection(), filter, options).await
 }
@@ -220,31 +226,44 @@ fn build_pairings_mail_filter(
     doc! { "$and": and_filters }
 }
 
-fn pairings_projection() -> Document {
-    doc! {
+fn pairings_projection(view: PairingView, filter_loadout: bool) -> Document {
+    let mut fields = doc! {
         "_id": 0,
         "metadata.mail_time": 1,
-        "timeline.start_timestamp": 1,
         "sender.commanders.primary.id": 1,
         "sender.commanders.secondary.id": 1,
-        "sender.commanders.primary.equipment": 1,
-        "sender.commanders.primary.formation": 1,
-        "sender.commanders.primary.armaments": 1,
-        "sender.commanders.secondary.armaments": 1,
         "opponents.player_id": 1,
-        "opponents.start_tick": 1,
-        "opponents.end_tick": 1,
-        "opponents.commanders.primary.id": 1,
-        "opponents.commanders.secondary.id": 1,
         "opponents.battle_results.sender.kill_points": 1,
-        "opponents.battle_results.sender.severely_wounded": 1,
-        "opponents.battle_results.sender.heal": 1,
-        "opponents.battle_results.sender.power": 1,
         "opponents.battle_results.opponent.kill_points": 1,
-        "opponents.battle_results.opponent.severely_wounded": 1,
-        "opponents.battle_results.opponent.slightly_wounded": 1,
-        "opponents.battle_results.opponent.power": 1,
+    };
+    // Detail groups by loadout. The other views need gear only for filtering.
+    if view == PairingView::Detail || filter_loadout {
+        fields.extend(doc! {
+            "sender.commanders.primary.equipment": 1,
+            "sender.commanders.primary.formation": 1,
+            "sender.commanders.primary.armaments": 1,
+            "sender.commanders.secondary.armaments": 1,
+        });
     }
+    match view {
+        PairingView::Detail => {}
+        PairingView::Matchups => fields.extend(doc! {
+            "opponents.commanders.primary.id": 1,
+            "opponents.commanders.secondary.id": 1,
+        }),
+        PairingView::Performance => fields.extend(doc! {
+            "timeline.start_timestamp": 1,
+            "opponents.start_tick": 1,
+            "opponents.end_tick": 1,
+            "opponents.battle_results.sender.severely_wounded": 1,
+            "opponents.battle_results.sender.heal": 1,
+            "opponents.battle_results.sender.power": 1,
+            "opponents.battle_results.opponent.severely_wounded": 1,
+            "opponents.battle_results.opponent.slightly_wounded": 1,
+            "opponents.battle_results.opponent.power": 1,
+        }),
+    }
+    fields
 }
 
 fn build_exclusion_filter(
@@ -260,6 +279,37 @@ fn build_exclusion_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_projections_include_gear_for_grouping_and_filtering() {
+        for view in [PairingView::Detail, PairingView::Matchups, PairingView::Performance] {
+            for filtered in [false, true] {
+                let fields = pairings_projection(view, filtered);
+                assert_eq!(fields.get_i32("opponents.battle_results.sender.kill_points"), Ok(1));
+                assert_eq!(fields.get_i32("opponents.battle_results.opponent.kill_points"), Ok(1));
+                for field in [
+                    "sender.commanders.primary.equipment",
+                    "sender.commanders.primary.formation",
+                    "sender.commanders.primary.armaments",
+                    "sender.commanders.secondary.armaments",
+                ] {
+                    assert_eq!(fields.contains_key(field), filtered || view == PairingView::Detail);
+                }
+                assert_eq!(
+                    fields.contains_key("opponents.commanders.primary.id"),
+                    view == PairingView::Matchups
+                );
+                assert_eq!(
+                    fields.contains_key("timeline.start_timestamp"),
+                    view == PairingView::Performance
+                );
+                assert_eq!(
+                    fields.contains_key("opponents.battle_results.sender.heal"),
+                    view == PairingView::Performance
+                );
+            }
+        }
+    }
 
     #[test]
     fn detail_filter_matches_both_commanders_before_fetching() {

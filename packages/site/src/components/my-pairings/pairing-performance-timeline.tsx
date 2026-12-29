@@ -11,24 +11,12 @@ import {
   YAxis,
 } from "recharts";
 import type { PairingPerformanceResponse } from "@/lib/pairings";
+import { formatChartDay, formatChartDayTick } from "@/lib/pairings/chart-date";
 import {
   formatPerformanceAxis,
   formatPerformanceValue,
   type PerformanceChart,
 } from "@/lib/pairings/performance";
-
-const shortDate = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
-const fullDate = new Intl.DateTimeFormat("en-US", {
-  month: "long",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "UTC",
-});
-const dateValue = (value: string) => new Date(`${value}T00:00:00Z`);
 
 export function PerformanceTimeline({
   chart,
@@ -53,7 +41,7 @@ export function PerformanceTimeline({
         <CartesianGrid vertical={false} stroke="#ffffff" strokeOpacity={0.06} />
         <XAxis
           dataKey="date"
-          tickFormatter={(value) => shortDate.format(dateValue(value))}
+          tickFormatter={formatChartDayTick}
           axisLine={false}
           tickLine={false}
           tick={{ fontSize: 11, fill: "#a1a1aa" }}
@@ -110,7 +98,7 @@ function PerformanceTooltip({
 
   return (
     <div className="rounded-sm border border-white/10 bg-zinc-900 px-3 py-2 text-xs shadow-sm">
-      <p className="mb-2 text-zinc-400">{fullDate.format(dateValue(label))} · UTC</p>
+      <p className="mb-2 text-zinc-400">{formatChartDay(label)} · UTC</p>
       {chart.series.map((series) => {
         const value = payload.find((point) => point.dataKey === series.key)?.value ?? null;
         return (

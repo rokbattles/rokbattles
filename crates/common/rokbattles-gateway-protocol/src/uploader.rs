@@ -226,14 +226,15 @@ mod tests {
         assert_eq!(attempts, 2);
     }
 
-    #[tokio::test]
-    async fn upload_contract_preserves_path_token_context_and_raw_entries() {
+    async fn upload_with_acknowledgement(
+        batch: &MailBatch,
+        body: &'static str,
+    ) -> (Result<usize, UploadError>, Vec<u8>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let address = listener.local_addr().expect("address");
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("request");
             let request = read_request(&mut stream).await;
-            let body = r#"{"results":[{"status":"stored"},{"status":"rejected"}]}"#;
             stream
                 .write_all(
                     format!(
@@ -247,13 +248,55 @@ mod tests {
             request
         });
         let uploader = MailUploader::for_test(format!("http://{address}/v2/relay/upload"));
+        let result = uploader.upload_once(batch).await;
+        let request =
+            timeout(Duration::from_secs(3), server).await.expect("deadline").expect("server");
+        (result, request)
+    }
+
+    #[tokio::test]
+    async fn upload_acknowledges_a_fully_rejected_batch() {
+        let batch = MailBatch {
+            context: MailContext::default(),
+            entries: vec![Bytes::from_static(b"first"), Bytes::from_static(b"second")],
+        };
+        let body = r#"{"results":[
+            {"index":0,"status":"rejected","error":"unsupported"},
+            {"index":1,"status":"rejected","error":"invalid"}
+        ]}"#;
+        let (result, _) = upload_with_acknowledgement(&batch, body).await;
+        assert_eq!(result.expect("complete acknowledgement"), 2);
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_invalid_acknowledgements_even_on_http_success() {
+        let batch = MailBatch {
+            context: MailContext::default(),
+            entries: vec![Bytes::from_static(b"first"), Bytes::from_static(b"second")],
+        };
+        for body in [
+            r#"{"results":["#,
+            r#"{"results":[{"status":"stored"}]}"#,
+            r#"{"results":[{"status":"stored"},{"status":"skipped"},{"status":"rejected"}]}"#,
+            r#"{"results":[{"status":"stored"},{"status":"unknown"}]}"#,
+        ] {
+            let (result, _) = upload_with_acknowledgement(&batch, body).await;
+            assert!(matches!(result, Err(UploadError::Acknowledgement)), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_contract_preserves_path_token_context_and_raw_entries() {
         let batch = MailBatch {
             context: MailContext { player_id: Some(42), server_id: Some(1804) },
             entries: vec![Bytes::from_static(b"\0first\xff"), Bytes::from_static(b"second")],
         };
-        assert_eq!(uploader.upload_once(&batch).await.expect("ack"), 1);
-        let request =
-            timeout(Duration::from_secs(3), server).await.expect("deadline").expect("server");
+        let body = r#"{"results":[
+            {"index":0,"status":"skipped","mail_id":"123","mail_type":"example"},
+            {"index":1,"status":"rejected","error":"unsupported"}
+        ]}"#;
+        let (result, request) = upload_with_acknowledgement(&batch, body).await;
+        assert_eq!(result.expect("ack"), 1);
         let header_end =
             request.windows(4).position(|part| part == b"\r\n\r\n").expect("header terminator");
         let headers =

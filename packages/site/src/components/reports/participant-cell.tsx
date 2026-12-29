@@ -2,28 +2,20 @@
 
 import { CommanderIcon } from "@/components/commander-icon";
 import { getCommanderName } from "@/lib/commander";
-
-type Props = {
-  primaryId: number | null | undefined;
-  primaryAwakened?: boolean | null;
-  primarySkinId?: number | null;
-  secondaryId: number | null | undefined;
-  secondaryAwakened?: boolean | null;
-  secondarySkinId?: number | null;
-};
+import type { ReportsListParticipant } from "@/lib/types/reports-list";
 
 function isValidCommanderId(id: number | null | undefined): id is number {
   return typeof id === "number" && Number.isFinite(id) && id > 0;
 }
 
 export default function ParticipantCell({
-  primaryId,
-  primaryAwakened,
-  primarySkinId,
-  secondaryId,
-  secondaryAwakened,
-  secondarySkinId,
-}: Props) {
+  participant,
+  showSkins,
+}: {
+  participant: ReportsListParticipant;
+  showSkins: boolean;
+}) {
+  const { primaryCommanderId: primaryId, secondaryCommanderId: secondaryId } = participant;
   const unknownLabel = "Unknown commander";
 
   const primaryName = isValidCommanderId(primaryId)
@@ -40,9 +32,9 @@ export default function ParticipantCell({
       <span title={primaryName}>
         <CommanderIcon
           alt={`${primaryName} icon`}
-          awakened={primaryAwakened}
+          awakened={participant.primaryCommanderAwakened}
           className="size-8"
-          skinId={primarySkinId}
+          skinId={showSkins ? participant.primaryCommanderSkins?.["22"] : undefined}
           id={primaryId}
         />
       </span>
@@ -50,9 +42,9 @@ export default function ParticipantCell({
         <span title={secondaryName ?? undefined}>
           <CommanderIcon
             alt={`${secondaryName} icon`}
-            awakened={secondaryAwakened}
+            awakened={participant.secondaryCommanderAwakened}
             className="size-8"
-            skinId={secondarySkinId}
+            skinId={showSkins ? participant.secondaryCommanderSkins?.["22"] : undefined}
             id={secondaryId}
           />
         </span>

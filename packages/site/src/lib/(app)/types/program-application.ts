@@ -21,5 +21,4 @@ export type ProgramDefinition = {
   maxLength: number;
   placeholder?: string;
   helpText?: string;
-  validationError: string;
 };

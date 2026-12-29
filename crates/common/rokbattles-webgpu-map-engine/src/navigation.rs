@@ -507,6 +507,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn container_routes_follow_the_transformed_triangle_and_reduced_clearance() {
+        let mut bytes = rokbattles_container::write_json(
+            &serde_json::json!({
+                "definitions": [{
+                    "id": 7,
+                    "vertices": [[0, 0], [120, 0], [0, 120]],
+                    "indices": [0, 1, 2]
+                }],
+                "instances": [{"mesh": 7, "affine": [0, -1, 1, 0, 60, 20]}]
+            }),
+            42,
+        )
+        .expect("encode terrain");
+        let grid = Navigation::from_container([-60.0, 20.0, 60.0, 140.0], &mut bytes)
+            .expect("load terrain");
+
+        // The rotated triangle fills the southeast half of the map. The diagonal
+        // opens for walking, but the next cell east is still inside the footprint.
+        let start = [-57.0, 137.0];
+        let diagonal = [3.0, 83.0];
+        let blocked = [8.0, 83.0];
+        assert_eq!(grid.route(start, diagonal), Some(vec![start, diagonal]));
+        assert!(grid.route(start, blocked).is_none());
+        assert_eq!(grid.approach(blocked), Some(diagonal));
+        assert_eq!(grid.route_sites(start, blocked), Some(vec![start, diagonal]));
+    }
+
+    #[test]
+    fn invalid_pass_replacement_preserves_the_previous_crossing() {
+        let mut grid = Navigation::empty([0.0, 0.0, 120.0, 60.0], 6.0).unwrap();
+        for row in grid.blocked.chunks_exact_mut(grid.width) {
+            row[10] = true;
+        }
+        grid.index_regions();
+        let west = [3.0, 27.0];
+        let east = [117.0, 27.0];
+        let pass = [63.0, 27.0];
+        let replacement = [63.0, 45.0];
+        grid.set_passes(&[pass]).unwrap();
+        let route = grid.route(west, east).expect("original crossing");
+        assert!(route.contains(&pass));
+
+        for invalid in [[120.0, 27.0], [63.0, 60.0], [f32::NAN, 27.0]] {
+            grid.set_passes(&[replacement, invalid]).unwrap_err();
+            assert_eq!(grid.route(west, east).as_ref(), Some(&route));
+        }
+        grid.set_passes(&[replacement]).unwrap();
+        let updated = grid.route(east, west).expect("replacement crossing");
+        assert!(updated.contains(&replacement));
+        assert!(!updated.contains(&pass));
+        assert!(grid.route(west, replacement).is_none(), "a pass does not open its cell");
+    }
+
+    #[test]
     fn route_detours_and_never_cuts_blocked_corners() {
         let mut grid = Navigation::empty([0.0, 0.0, 60.0, 60.0], 6.0).unwrap();
         for y in 0..8 {

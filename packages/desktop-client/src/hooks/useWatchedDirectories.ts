@@ -12,12 +12,14 @@ import {
 
 type ShowBanner = (type: BannerType, message: string) => void;
 
+export type DirectoryLoadState = "loading" | "ready" | "failed";
+
 type WatchedDirectoriesState = {
   dirs: string[];
   isAdding: boolean;
   isDiscovering: boolean;
   isReprocessing: boolean;
-  isLoading: boolean;
+  loadState: DirectoryLoadState;
 };
 
 type WatchedDirectoriesAction =
@@ -32,6 +34,7 @@ type WatchedDirectoriesAction =
   | { type: "reprocessFinished" };
 
 type UseWatchedDirectoriesResult = WatchedDirectoriesState & {
+  retry: () => Promise<void>;
   handleAdd: () => Promise<void>;
   handleDiscover: () => Promise<void>;
   handleRemove: (dir: string) => Promise<void>;
@@ -43,7 +46,7 @@ const initialWatchedDirectoriesState: WatchedDirectoriesState = {
   isAdding: false,
   isDiscovering: false,
   isReprocessing: false,
-  isLoading: true,
+  loadState: "loading",
 };
 
 export function useWatchedDirectories(showBanner: ShowBanner): UseWatchedDirectoriesResult {
@@ -56,12 +59,12 @@ export function useWatchedDirectories(showBanner: ShowBanner): UseWatchedDirecto
     const version = ++refreshVersion.current;
     try {
       dispatch({ type: "loadingStarted" });
-      const dirs = (await listDirs()) ?? [];
+      const dirs = await listDirs();
       if (version === refreshVersion.current) {
-        dispatch({ type: "dirsLoaded", dirs: Array.isArray(dirs) ? dirs : [] });
+        const valid = Array.isArray(dirs) && dirs.every((dir) => typeof dir === "string");
+        dispatch(valid ? { type: "dirsLoaded", dirs } : { type: "dirsLoadFailed" });
       }
-    } catch (error) {
-      console.error("Failed to list watched dirs", error);
+    } catch {
       if (version === refreshVersion.current) {
         dispatch({ type: "dirsLoadFailed" });
       }
@@ -96,8 +99,7 @@ export function useWatchedDirectories(showBanner: ShowBanner): UseWatchedDirecto
       const selectedDirs = Array.isArray(selection) ? selection : [selection];
       await addDirs(selectedDirs);
       await refresh();
-    } catch (error) {
-      console.error("Failed to add dirs", error);
+    } catch {
       showBanner("error", "Could not add the selected directories. Please try again.");
     } finally {
       addPending.current = false;
@@ -110,11 +112,11 @@ export function useWatchedDirectories(showBanner: ShowBanner): UseWatchedDirecto
       try {
         await removeDir(dir);
         await refresh();
-      } catch (error) {
-        console.error("Failed to remove dir", error);
+      } catch {
+        showBanner("error", "Could not remove the directory. Please try again.");
       }
     },
-    [refresh]
+    [refresh, showBanner]
   );
 
   const handleDiscover = useCallback(async () => {
@@ -140,8 +142,7 @@ export function useWatchedDirectories(showBanner: ShowBanner): UseWatchedDirecto
 
       await refresh();
       showBanner(bannerType, result.message);
-    } catch (error) {
-      console.error("Failed to auto-discover mailcache dirs", error);
+    } catch {
       showBanner(
         "error",
         "Could not finish directory discovery. Please try again or add folders manually."
@@ -156,15 +157,16 @@ export function useWatchedDirectories(showBanner: ShowBanner): UseWatchedDirecto
     try {
       dispatch({ type: "reprocessStarted" });
       await reprocessAll();
-    } catch (error) {
-      console.error("Failed to trigger reprocess", error);
+    } catch {
+      showBanner("error", "Could not reprocess reports. Please try again.");
     } finally {
       dispatch({ type: "reprocessFinished" });
     }
-  }, []);
+  }, [showBanner]);
 
   return {
     ...state,
+    retry: refresh,
     handleAdd,
     handleDiscover,
     handleRemove,
@@ -178,11 +180,11 @@ function watchedDirectoriesReducer(
 ): WatchedDirectoriesState {
   switch (action.type) {
     case "loadingStarted":
-      return { ...state, isLoading: true };
+      return { ...state, loadState: "loading" };
     case "dirsLoaded":
-      return { ...state, dirs: action.dirs, isLoading: false };
+      return { ...state, dirs: action.dirs, loadState: "ready" };
     case "dirsLoadFailed":
-      return { ...state, dirs: [], isLoading: false };
+      return { ...state, loadState: "failed" };
     case "addStarted":
       return { ...state, isAdding: true };
     case "addFinished":

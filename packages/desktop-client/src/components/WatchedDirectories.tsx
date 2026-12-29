@@ -1,22 +1,36 @@
 import type { ReactNode } from "react";
 
+import type { DirectoryLoadState } from "../hooks/useWatchedDirectories.ts";
+import { Button } from "./Button.tsx";
+
 type WatchedDirectoriesProps = {
   dirs: string[];
-  isLoading: boolean;
+  loadState: DirectoryLoadState;
+  onRetry: () => void;
   onRemove: (dir: string) => void;
 };
 
 export function WatchedDirectories({
   dirs,
-  isLoading,
+  loadState,
+  onRetry,
   onRemove,
 }: WatchedDirectoriesProps): ReactNode {
   const hasDirs = dirs.length > 0;
 
   return (
     <section className="mt-4 border-t border-white/10">
-      {isLoading ? (
+      {loadState === "loading" ? (
         <div className="py-6 text-sm text-zinc-400">Loading directories...</div>
+      ) : loadState === "failed" ? (
+        <div className="flex items-center justify-between gap-4 py-4">
+          <p role="alert" className="text-sm text-red-300">
+            Could not load watched directories.
+          </p>
+          <Button variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        </div>
       ) : hasDirs ? (
         <ul className="divide-y divide-white/10">
           {dirs.map((dir) => (

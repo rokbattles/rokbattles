@@ -18,7 +18,6 @@ import {
   type PersonalLootEndpoint,
   usePersonalLoot,
 } from "@/hooks/use-personal-loot";
-import { formatLocalDateInput } from "@/lib/datetime";
 import { buildLootRewardRows } from "@/lib/loot/reward-rows";
 import type { LootExplorerOption } from "@/lib/loot-explorer/catalog";
 import { karuakBosses, loharNpcs } from "@/lib/loot-explorer/catalog";
@@ -195,7 +194,6 @@ export function PersonalLootContent({ active, endpoint }: PersonalLootContentPro
   });
 
   const minDate = "2025-01-01";
-  const maxDate = formatLocalDateInput(new Date());
 
   if (error) {
     return (
@@ -245,7 +243,7 @@ export function PersonalLootContent({ active, endpoint }: PersonalLootContentPro
         startDate={startDate}
         endDate={endDate}
         minDate={minDate}
-        maxDate={maxDate}
+        maxDate={defaults.end}
       />
       {data ? (
         <LootExplorerSummary items={summaryItems} maxColumns={summaryItems.length > 4 ? 5 : 4} />

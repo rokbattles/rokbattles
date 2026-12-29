@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Subheading } from "@/components/ui/heading";
 import { fetchLootExplorerItems, type StrangeIncidentsLootDocument } from "@/lib/loot-explorer/api";
 import { LootExplorerLayout } from "./loot-explorer-layout";
 import { LootExplorerStatus } from "./loot-explorer-status";
 import { LootExplorerSummary } from "./loot-explorer-summary";
-import { LootTable } from "./loot-table";
+import { LootSlots } from "./loot-slots";
 
 export function StrangeIncidentsExplorer() {
   const [items, setItems] = useState<StrangeIncidentsLootDocument[]>([]);
@@ -59,21 +58,7 @@ export function StrangeIncidentsExplorerContent({
         generatedAt={item?.refreshedAt}
         items={[{ label: "Results", value: item?.totals.results ?? 0 }]}
       />
-      <div className="space-y-8">
-        {item?.slots.map((slot) => (
-          <section key={slot.slot} className="space-y-3">
-            <Subheading level={3}>{`Slot ${slot.slot.toString()}`}</Subheading>
-            <LootTable
-              loot={slot.loot}
-              noItem={
-                slot.noItemResults > 0
-                  ? { dropRate: slot.noItemRate, results: slot.noItemResults }
-                  : undefined
-              }
-            />
-          </section>
-        ))}
-      </div>
+      <LootSlots slots={item?.slots} noItem="observed" />
     </LootExplorerLayout>
   );
 }

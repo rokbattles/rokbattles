@@ -46,3 +46,57 @@ pub(crate) fn is_duplicate_key(error: &mongodb::error::Error) -> bool {
 
     matches!(&*error.kind, ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000)
 }
+
+/// A bounded database error label suitable for logs. MongoDB error messages can
+/// contain command data, including identifiers and token material.
+pub(crate) fn mongo_error_kind(error: &mongodb::error::Error) -> &'static str {
+    use mongodb::error::ErrorKind;
+
+    match &*error.kind {
+        ErrorKind::InvalidArgument { .. } => "invalid-argument",
+        ErrorKind::Authentication { .. } => "authentication",
+        ErrorKind::BsonDeserialization(_) => "bson-deserialization",
+        ErrorKind::BsonSerialization(_) => "bson-serialization",
+        ErrorKind::InsertMany(_) => "insert-many",
+        ErrorKind::BulkWrite(_) => "bulk-write",
+        ErrorKind::Command(_) => "command",
+        ErrorKind::DnsResolve { .. } => "dns-resolve",
+        ErrorKind::GridFs(_) => "grid-fs",
+        ErrorKind::Internal { .. } => "internal",
+        ErrorKind::Io(_) => "io",
+        ErrorKind::ConnectionPoolCleared { .. } => "connection-pool-cleared",
+        ErrorKind::InvalidResponse { .. } => "invalid-response",
+        ErrorKind::ServerSelection { .. } => "server-selection",
+        ErrorKind::SessionsNotSupported => "sessions-not-supported",
+        ErrorKind::InvalidTlsConfig { .. } => "invalid-tls-config",
+        ErrorKind::Write(_) => "write",
+        ErrorKind::Transaction { .. } => "transaction",
+        ErrorKind::IncompatibleServer { .. } => "incompatible-server",
+        ErrorKind::MissingResumeToken => "missing-resume-token",
+        ErrorKind::Custom(_) => "custom",
+        ErrorKind::Shutdown => "shutdown",
+        _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mongo_error_labels_never_include_error_payloads() {
+        let custom = mongodb::error::Error::custom("private-token".to_owned());
+        let io = mongodb::error::Error::from(std::io::Error::other("private-connection"));
+        let command = serde_json::from_value::<mongodb::error::CommandError>(serde_json::json!({
+            "code": 11000,
+            "codeName": "DuplicateKey",
+            "errmsg": "private-token",
+        }))
+        .expect("command error");
+        let command = mongodb::error::Error::from(mongodb::error::ErrorKind::Command(command));
+
+        assert_eq!(mongo_error_kind(&command), "command");
+        assert_eq!(mongo_error_kind(&custom), "custom");
+        assert_eq!(mongo_error_kind(&io), "io");
+    }
+}

@@ -56,18 +56,9 @@ export function BarbarianExplorer({
     return <LootExplorerStatus active="barbarians" message="Failed to load loot explorer data." />;
   }
 
-  const familyLabels = new Map([
-    ["barbarians", "Barbarians"],
-    ["english-soldiers", "English Soldiers"],
-    ["marauders", "Marauders"],
-  ]);
-  const formatLevel = (level: number) => `Level ${level.toString()}`;
   const availableFamilies = barbarianFamilies.filter((option) => items.some(option.matches));
   const levelOptionsByType = Object.fromEntries(
-    availableFamilies.map((option) => [
-      option.key,
-      levelOptions(items.filter(option.matches), formatLevel),
-    ])
+    availableFamilies.map((option) => [option.key, levelOptions(items.filter(option.matches))])
   );
   const family = findBarbarianFamily(selectedType, items);
   const familyItems = items.filter(family.matches);
@@ -90,14 +81,13 @@ export function BarbarianExplorer({
     { results: 0, apUsed: 0, honor: 0, xp: 0 }
   );
   const generatedAt = visibleItems[0]?.refreshedAt ?? familyItems[0]?.refreshedAt;
-  const familyLabel = familyLabels.get(family.key) ?? family.label;
 
   return (
     <LootExplorerLayout active="barbarians">
       <LootExplorerFilters
         typeOptions={availableFamilies.map((option) => ({
           value: option.key,
-          label: familyLabels.get(option.key) ?? option.label,
+          label: option.label,
         }))}
         selectedType={family.key}
         levelOptions={levels}
@@ -116,7 +106,7 @@ export function BarbarianExplorer({
       <div className="space-y-8">
         {visibleItems.map((item) => (
           <section key={`${item.kind}:${item.level}`} className="space-y-3">
-            <Subheading>{`${familyLabel} level ${item.level.toString()}`}</Subheading>
+            <Subheading>{`${family.label} level ${item.level.toString()}`}</Subheading>
             <LootTable loot={item.loot} />
           </section>
         ))}

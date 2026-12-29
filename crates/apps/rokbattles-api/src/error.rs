@@ -7,11 +7,15 @@ use axum::{
 };
 use serde::Serialize;
 
+use crate::request_error::RequestError;
+
 /// Errors returned by route handlers.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Request(RequestError),
     #[error("{0}")]
     Conflict(String),
     #[error("{0}")]
@@ -51,31 +55,6 @@ impl ApiError {
     pub fn internal(message: impl Into<String>) -> Self {
         Self::Internal(message.into())
     }
-
-    fn status_code(&self) -> StatusCode {
-        match self {
-            ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            ApiError::Conflict(_) => StatusCode::CONFLICT,
-            ApiError::NotFound(_) => StatusCode::NOT_FOUND,
-            ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
-            ApiError::Gone(_) => StatusCode::GONE,
-            ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        }
-    }
-
-    fn body(&self) -> ErrorResponse {
-        match self {
-            ApiError::BadRequest(message) => ErrorResponse { error: message.clone() },
-            ApiError::Conflict(message) => ErrorResponse { error: message.clone() },
-            ApiError::NotFound(message) => ErrorResponse { error: message.clone() },
-            ApiError::Unauthorized => ErrorResponse { error: "unauthorized".to_string() },
-            ApiError::Forbidden(message) | ApiError::Gone(message) => {
-                ErrorResponse { error: message.clone() }
-            }
-            ApiError::Internal(_) => ErrorResponse { error: "internal-server-error".to_string() },
-        }
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -85,8 +64,53 @@ struct ErrorResponse {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = self.status_code();
-        let body = Json(self.body());
-        (status, body).into_response()
+        let (status, error) = match self {
+            Self::Request(error) => return error.into_response(),
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_owned()),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message),
+            Self::Gone(message) => (StatusCode::GONE, message),
+            Self::Internal(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal-server-error".to_owned())
+            }
+        };
+        (status, Json(ErrorResponse { error })).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn error_responses_keep_status_and_json_contract() {
+        let cases = [
+            (ApiError::bad_request("bad input"), StatusCode::BAD_REQUEST, "bad input"),
+            (ApiError::conflict("duplicate"), StatusCode::CONFLICT, "duplicate"),
+            (ApiError::not_found("missing"), StatusCode::NOT_FOUND, "missing"),
+            (ApiError::unauthorized(), StatusCode::UNAUTHORIZED, "unauthorized"),
+            (ApiError::Forbidden("denied".into()), StatusCode::FORBIDDEN, "denied"),
+            (ApiError::Gone("gone".into()), StatusCode::GONE, "gone"),
+            (
+                ApiError::internal("internal-only diagnostic"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-server-error",
+            ),
+        ];
+
+        for (error, expected_status, expected_message) in cases {
+            let response = error.into_response();
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers()["content-type"], "application/json");
+
+            let bytes = to_bytes(response.into_body(), 1024).await.expect("response body");
+            let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON response");
+            assert_eq!(body, json!({ "error": expected_message }));
+        }
     }
 }

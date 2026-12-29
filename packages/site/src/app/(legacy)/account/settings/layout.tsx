@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { AccountSettingsNav } from "@/components/(app)/account/settings/account-settings-nav";
 import { Heading } from "@/components/ui/heading";
 import { requireCurrentUser } from "@/lib/require-user";
@@ -8,7 +7,7 @@ import { requireCurrentUser } from "@/lib/require-user";
 // See: https://nextjs.org/docs/app/guides/migrating-to-cache-components
 export const instant = false;
 
-export default async function Layout({ children }: { children: ReactNode }) {
+export default async function Layout({ children }: LayoutProps<"/account/settings">) {
   await requireCurrentUser();
 
   return (

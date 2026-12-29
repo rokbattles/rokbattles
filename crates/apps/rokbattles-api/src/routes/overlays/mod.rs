@@ -230,6 +230,17 @@ async fn token_claim(state: &AppState, token: &str) -> Result<(i64, Settings), A
             { "overlayTokenHash": &hash },
             { "shares.overlayTokenHash": &hash },
         ] })
+        // A poll only needs the matching membership and its overlay settings.
+        .projection(doc! {
+            "_id": 0,
+            "governorId": 1,
+            "discordId": 1,
+            "overlayTokenHash": 1,
+            "overlaySettings": 1,
+            "shares.discordId": 1,
+            "shares.overlayTokenHash": 1,
+            "shares.overlaySettings": 1,
+        })
         .max_time(QUERY_TIMEOUT)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?

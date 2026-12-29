@@ -22,7 +22,7 @@ pub(crate) fn setup(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let shell = app.get_webview(tray::MAIN_WINDOW_LABEL).ok_or("Launcher is unavailable")?;
-        linux::attach(&shell, true)?;
+        linux::attach_resize_handler(&shell)?;
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -158,20 +158,7 @@ fn create_view(window: &Window, view: View) -> Result<Webview, String> {
     .disable_drag_drop_handler()
     .background_color(tauri::utils::config::Color(9, 9, 11, 255));
 
-    let webview = window
-        .add_child(builder, bounds.position, bounds.size)
-        .map_err(|error| error.to_string())?;
-
-    #[cfg(target_os = "linux")]
-    if let Err(error) = linux::attach(&webview, false) {
-        if let Err(close_error) = webview.close() {
-            eprintln!("[rokbattles] failed to clean up webview: {close_error}");
-        }
-
-        return Err(error);
-    }
-
-    Ok(webview)
+    window.add_child(builder, bounds.position, bounds.size).map_err(|error| error.to_string())
 }
 
 /// Async because WebView2 creation can deadlock inside a synchronous IPC handler.
@@ -195,7 +182,6 @@ pub(crate) async fn select_view(
         None => create_view(&window, view)?,
     };
 
-    #[cfg(not(target_os = "linux"))]
     destination
         .set_bounds(window_bounds(&window).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
@@ -248,7 +234,6 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
 
     match event {
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            #[cfg(not(target_os = "linux"))]
             if let Ok(bounds) = window_bounds(window) {
                 for label in [View::Desktop.label(), View::App.label()] {
                     if let Some(webview) = window.app_handle().get_webview(label)
@@ -282,8 +267,10 @@ pub(crate) enum CaptureStatus {
     Exiting,
 }
 
-fn capture_status(configured: bool, watcher: WatcherStatus) -> CaptureStatus {
-    if !configured {
+fn capture_status(dirs: &[String], watcher: WatcherStatus) -> CaptureStatus {
+    // Only the presence of a selection matters. Resolving aliases would touch
+    // every watched filesystem, including disconnected network drives.
+    if !dirs.iter().any(|dir| !dir.trim().is_empty()) {
         return CaptureStatus::NotConfigured;
     }
 
@@ -299,10 +286,25 @@ fn capture_status(configured: bool, watcher: WatcherStatus) -> CaptureStatus {
 }
 
 #[tauri::command]
-pub(crate) fn get_capture_status(app: AppHandle) -> Result<CaptureStatus, String> {
-    let configured = !crate::read_dirs(&app).map_err(|error| error.to_string())?.is_empty();
+pub(crate) async fn get_capture_status(app: AppHandle) -> Result<CaptureStatus, String> {
+    let settings = app.clone();
+    read_capture_status(
+        move || app_config::read_config(&settings),
+        move || app.state::<WatcherManager>().status(),
+    )
+    .await
+}
 
-    Ok(capture_status(configured, app.state::<WatcherManager>().status()))
+async fn read_capture_status(
+    read_config: impl FnOnce() -> anyhow::Result<app_config::AppConfig> + Send + 'static,
+    watcher_status: impl FnOnce() -> WatcherStatus + Send + 'static,
+) -> Result<CaptureStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = read_config().map_err(|error| error.to_string())?;
+        Ok(capture_status(config.dirs.as_deref().unwrap_or_default(), watcher_status()))
+    })
+    .await
+    .map_err(|_join_error| "Could not finish reading capture status.".to_string())?
 }
 
 pub(crate) fn notify_capture_changed(app: &AppHandle) {
@@ -315,11 +317,54 @@ pub(crate) fn notify_capture_changed(app: &AppHandle) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn status_reads_settings_off_the_executor_and_uses_the_last_good_selection() {
+        use std::{fs, sync::Arc, thread};
+
+        let dir = tempfile::tempdir().expect("settings directory");
+        let path = dir.path().join("config.json");
+        let store = Arc::new(app_config::ConfigStore::new(path.clone()));
+        let caller = thread::current().id();
+        let read = || {
+            let store = Arc::clone(&store);
+            move || {
+                assert_ne!(thread::current().id(), caller);
+                store.read(|_| {})
+            }
+        };
+
+        let initial = read_capture_status(read(), || WatcherStatus::Running).await;
+        assert_eq!(initial.expect("first run"), CaptureStatus::NotConfigured);
+
+        fs::write(&path, b"{").expect("invalid settings");
+        let error = read_capture_status(read(), || WatcherStatus::Running)
+            .await
+            .expect_err("unknown configuration must not appear empty");
+        assert!(error.contains("Invalid JSON"));
+
+        fs::write(&path, br#"{"dirs":["mail"]}"#).expect("configured directory");
+        let starting = read_capture_status(read(), || WatcherStatus::Starting).await;
+        assert_eq!(starting.expect("valid settings"), CaptureStatus::Starting);
+
+        fs::write(&path, b"{").expect("interrupt a subsequent read");
+        let exiting = read_capture_status(read(), || WatcherStatus::Exiting).await;
+        assert_eq!(exiting.expect("cached selection with current status"), CaptureStatus::Exiting);
+    }
+
     #[test]
     fn capture_never_appears_active_without_configured_directories() {
         for status in [WatcherStatus::Running, WatcherStatus::Starting, WatcherStatus::Paused] {
-            assert_eq!(capture_status(false, status), CaptureStatus::NotConfigured);
+            assert_eq!(capture_status(&[], status), CaptureStatus::NotConfigured);
         }
+    }
+
+    #[test]
+    fn capture_ignores_blank_entries_but_does_not_require_access_to_selected_dirs() {
+        let mut dirs = vec![String::new(), "  \t".into()];
+        assert_eq!(capture_status(&dirs, WatcherStatus::Running), CaptureStatus::NotConfigured);
+
+        dirs.push(" missing-directory ".into());
+        assert_eq!(capture_status(&dirs, WatcherStatus::Running), CaptureStatus::Active);
     }
 
     #[test]
@@ -331,7 +376,7 @@ mod tests {
             (WatcherStatus::Stopping, CaptureStatus::Stopping),
             (WatcherStatus::Updating, CaptureStatus::Updating),
         ] {
-            assert_eq!(capture_status(true, watcher), expected);
+            assert_eq!(capture_status(&["mail".into()], watcher), expected);
         }
     }
 

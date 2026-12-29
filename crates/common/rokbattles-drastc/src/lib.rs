@@ -606,6 +606,80 @@ mod tests {
         assert_close(score.breakdown.trade.value, 1.25);
     }
 
+    #[test]
+    fn trade_distinguishes_negligible_totals_from_an_unopposed_gain() {
+        let threshold = 1e-9_f64;
+        for (sender, opponent, ratio) in [
+            (threshold, threshold, 1.0),
+            (threshold.next_up(), threshold, 0.0),
+            (2.0 * threshold.next_up(), threshold.next_up(), 2.0),
+        ] {
+            let mut model = model_with_references();
+            model.push(record(sender, opponent));
+
+            let trade = model.evaluate().expect("score").breakdown.trade;
+            assert_close(trade.value, ratio);
+            assert_close(trade.score, ratio * 5.0);
+        }
+    }
+
+    #[test]
+    fn consistency_uses_only_positive_trades_without_decisive_battles() {
+        let mut model = model_with_references();
+        model.push(BattleRecord {
+            sample_count: 4,
+            decisive_battles: 0,
+            wins: 0,
+            positive_trades: 3,
+            ..record(150.0, 100.0)
+        });
+
+        let consistency = model.evaluate().expect("score").breakdown.consistency;
+        assert_close(consistency.value, 0.75);
+        assert_close(consistency.score, 7.5);
+    }
+
+    #[test]
+    fn aggregate_caps_counts_and_discards_invalid_fields_before_summing() {
+        let mut model = model_with_references();
+        model.push(BattleRecord {
+            total_duration_seconds: f64::NAN,
+            opponent_dead: -50.0,
+            sender_healing: f64::INFINITY,
+            wins: 4,
+            positive_trades: 4,
+            ..record(-100.0, 100.0)
+        });
+        model.push(BattleRecord { sample_count: 3, wins: 0, ..record(100.0, 100.0) });
+
+        let categories = model.evaluate().expect("score").breakdown;
+        // 90 + 100 casualties, 5 healing and 80 received over 100 valid seconds.
+        assert_close(categories.damage.value, 1.9);
+        assert_close(categories.sustainability.value, -0.75);
+        assert_close(categories.trade.value, 0.5);
+        // The first record contributes at most one win and one positive trade.
+        assert_close(categories.consistency.value, 0.375); // mean of 1/2 and 1/4
+    }
+
+    #[test]
+    fn empty_and_collapsed_references_preserve_metrics_but_score_differently() {
+        let mut model = DrastcModel::new();
+        model.set_reference_ranges(DrastcReferenceRanges {
+            damage: ReferenceRange::new(0, 0.0, 4.0),
+            sustainability: ReferenceRange::new(10, 0.0, 1e-9),
+            trade: ReferenceRange::new(10, 2.0, 2.0),
+            ..reference_ranges()
+        });
+        model.push(record(100.0, 100.0));
+
+        let categories = model.evaluate().expect("score").breakdown;
+        assert_eq!(categories.damage, CategoryScore { value: 1.0, p10: 0.0, p90: 4.0, score: 0.0 });
+        assert_close(categories.sustainability.value, -0.35);
+        assert_close(categories.sustainability.score, 6.83); // curved midpoint
+        assert_close(categories.trade.value, 1.0);
+        assert_close(categories.trade.score, 5.0);
+    }
+
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 0.02, "actual={actual}, expected={expected}");
     }

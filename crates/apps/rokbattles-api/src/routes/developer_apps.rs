@@ -188,7 +188,10 @@ async fn save_update(
 }
 
 fn storage_error(error: mongodb::error::Error) -> ApiError {
-    tracing::error!(%error, "developer app database operation failed");
+    tracing::error!(
+        kind = crate::db::mongo_error_kind(&error),
+        "developer app database operation failed"
+    );
     ApiError::internal("developer app database operation failed")
 }
 

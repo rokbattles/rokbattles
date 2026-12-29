@@ -2,9 +2,8 @@
 
 import { Button as BaseButton } from "@base-ui/react/button";
 import { cn } from "cn";
-import { LayoutGroup, motion } from "motion/react";
 import type React from "react";
-import { forwardRef, useId } from "react";
+import { forwardRef } from "react";
 import { TouchTarget } from "./button";
 import { Link } from "./link";
 
@@ -17,13 +16,7 @@ export function NavbarDivider({ className, ...props }: React.ComponentPropsWitho
 }
 
 export function NavbarSection({ className, ...props }: React.ComponentPropsWithoutRef<"div">) {
-  const id = useId();
-
-  return (
-    <LayoutGroup id={id}>
-      <div {...props} className={cn(className, "flex items-center gap-3")} />
-    </LayoutGroup>
-  );
+  return <div {...props} className={cn(className, "flex items-center gap-3")} />;
 }
 
 export function NavbarSpacer({ className, ...props }: React.ComponentPropsWithoutRef<"div">) {
@@ -58,12 +51,7 @@ export const NavbarItem = forwardRef(function NavbarItem(
 
   return (
     <span className={cn(className, "relative")}>
-      {current && (
-        <motion.span
-          className="absolute inset-x-2 -bottom-2.5 h-0.5 rounded-full bg-white"
-          layoutId="current-indicator"
-        />
-      )}
+      {current && <span className="absolute inset-x-2 -bottom-2.5 h-0.5 rounded-full bg-white" />}
       {"href" in props ? (
         <Link
           {...props}

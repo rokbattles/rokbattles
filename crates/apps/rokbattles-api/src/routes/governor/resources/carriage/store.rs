@@ -1,5 +1,6 @@
 //! Reads processed carriage reports and normalizes values for aggregation.
 
+use futures::{TryStream, TryStreamExt};
 use mongodb::{
     bson::{Bson, doc},
     options::FindOptions,
@@ -9,9 +10,7 @@ use serde::Deserialize;
 
 use super::aggregate::{Direction, ResourceAmount, TransferReport};
 use crate::{
-    error::ApiError,
-    routes::governor::{date_range::GovernorDateRange, store_utils::fetch_collection_documents},
-    state::AppState,
+    error::ApiError, routes::governor::date_range::GovernorDateRange, state::AppState,
     time_utils::normalize_bson_timestamp_millis,
 };
 
@@ -63,11 +62,38 @@ pub(super) async fn fetch_reports(
         })
         .build();
 
-    let documents: Vec<CarriageDocument> =
-        fetch_collection_documents(state.reports_store.carriage_collection(), filter, options)
-            .await?;
+    let cursor = state
+        .reports_store
+        .carriage_collection()
+        .clone_with_type::<CarriageDocument>()
+        .find(filter)
+        .with_options(options)
+        .await
+        .map_err(internal_mongo)?;
 
-    Ok(documents.into_iter().filter_map(|document| document.into_transfer_report(range)).collect())
+    collect_transfer_reports(cursor, range).await
+}
+
+async fn collect_transfer_reports<S>(
+    mut documents: S,
+    range: Option<&GovernorDateRange>,
+) -> Result<Vec<TransferReport>, ApiError>
+where
+    S: TryStream<Ok = CarriageDocument, Error = mongodb::error::Error> + Unpin,
+{
+    let mut reports = Vec::new();
+
+    while let Some(document) = documents.try_next().await.map_err(internal_mongo)? {
+        if let Some(report) = document.into_transfer_report(range) {
+            reports.push(report);
+        }
+    }
+
+    Ok(reports)
+}
+
+fn internal_mongo(error: mongodb::error::Error) -> ApiError {
+    ApiError::internal(error.to_string())
 }
 
 impl CarriageDocument {
@@ -108,5 +134,66 @@ impl CarriageDocument {
             resources,
             tax,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::stream;
+    use mongodb::bson::from_document;
+
+    use super::*;
+
+    const START_MILLIS: i64 = 1_735_689_600_000;
+    const END_MILLIS: i64 = START_MILLIS + 86_400_000;
+
+    fn projected_mail(id: &str, time: impl Into<Bson>) -> CarriageDocument {
+        let time: Bson = time.into();
+        from_document(doc! {
+            "metadata": { "mail_id": id, "mail_time": time },
+            "carriage": {
+                "target_id": 12_i64,
+                "target_name": "Fixture",
+                "active": true,
+                "resources": [{ "type": 1_i64, "value": 100_i64 }],
+                "tax": 0.1,
+            },
+        })
+        .expect("valid projected carriage mail")
+    }
+
+    #[tokio::test]
+    async fn cursor_filters_after_normalizing_mixed_timestamp_units() {
+        let range = GovernorDateRange {
+            start_millis: START_MILLIS,
+            end_millis: END_MILLIS,
+            start: "2025-01-01".to_owned(),
+            end: "2025-01-01".to_owned(),
+        };
+        let cursor = stream::iter([
+            Ok(projected_mail("before", START_MILLIS - 1)),
+            Ok(projected_mail("sec", START_MILLIS / 1_000)),
+            Ok(projected_mail("millis", START_MILLIS.to_string())),
+            Ok(projected_mail("micros", START_MILLIS * 1_000)),
+            Ok(projected_mail("nanos", START_MILLIS * 1_000_000)),
+            Ok(projected_mail("invalid", "not-a-timestamp")),
+            Ok(projected_mail("end", END_MILLIS * 1_000)),
+        ]);
+
+        let reports = collect_transfer_reports(cursor, Some(&range)).await.expect("cursor");
+        let ids: Vec<_> = reports.iter().map(|report| report.mail_id.as_str()).collect();
+        assert_eq!(ids, ["sec", "millis", "micros", "nanos"]);
+        assert!(reports.iter().all(|report| report.timestamp_millis == START_MILLIS));
+        assert_eq!(reports[1].resources, vec![ResourceAmount { kind: 1, amount: 100 }]);
+    }
+
+    #[tokio::test]
+    async fn interrupted_cursor_does_not_return_partial_reports() {
+        let cursor = stream::iter([
+            Ok(projected_mail("first", START_MILLIS)),
+            Err(mongodb::error::Error::custom("cursor interrupted")),
+        ]);
+
+        assert!(matches!(collect_transfer_reports(cursor, None).await, Err(ApiError::Internal(_))));
     }
 }

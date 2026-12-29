@@ -61,22 +61,13 @@ export function FortExplorer({
     );
   }
 
-  const familyLabels = new Map([
-    ["barbarian-forts", "Barbarian Forts"],
-    ["marauder-encampments", "Marauder Encampments"],
-    ["mottes", "Mottes"],
-  ]);
-  const formatLevel = (level: number) => `Level ${level.toString()}`;
   const availableFamilies = fortFamilies.filter((option) =>
     items.some((item) => item.kind === option.kind)
   );
   const levelOptionsByType = Object.fromEntries(
     availableFamilies.map((option) => [
       option.key,
-      levelOptions(
-        items.filter((item) => item.kind === option.kind),
-        formatLevel
-      ),
+      levelOptions(items.filter((item) => item.kind === option.kind)),
     ])
   );
   const family = findFortFamily(selectedType, items);
@@ -99,14 +90,13 @@ export function FortExplorer({
     { results: 0, apUsed: 0, honor: 0 }
   );
   const generatedAt = visibleItems[0]?.refreshedAt ?? familyItems[0]?.refreshedAt;
-  const familyLabel = familyLabels.get(family.key) ?? family.label;
 
   return (
     <LootExplorerLayout active="barbarian-forts">
       <LootExplorerFilters
         typeOptions={availableFamilies.map((option) => ({
           value: option.key,
-          label: familyLabels.get(option.key) ?? option.label,
+          label: option.label,
         }))}
         selectedType={family.key}
         levelOptions={levels}
@@ -125,7 +115,7 @@ export function FortExplorer({
       <div className="space-y-10">
         {visibleItems.map((item) => (
           <section key={`${item.kind}:${item.level}`} className="space-y-5">
-            <Subheading>{`${familyLabel} level ${item.level.toString()}`}</Subheading>
+            <Subheading>{`${family.label} level ${item.level.toString()}`}</Subheading>
             {item.rewardTiers.map((tier) => (
               <div key={tier.tier} className="space-y-3">
                 <div>

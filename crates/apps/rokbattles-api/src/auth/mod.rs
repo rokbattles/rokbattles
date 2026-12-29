@@ -41,7 +41,7 @@ use axum::{
 use tracing::warn;
 
 use crate::{
-    db::{AuthRepository, SessionRecord, UserRecord},
+    db::{AuthRepository, AuthStoreError, SessionRecord, UserRecord, mongo_error_kind},
     error::ApiError,
     state::AppState,
 };
@@ -233,8 +233,10 @@ impl AuthenticatedSession {
         };
 
         if is_expired(&session) {
-            if let Err(error) = auth_store.delete_session_by_id(&sid).await {
-                warn!(%error, "failed to delete expired session");
+            if let Err(AuthStoreError::Database(error)) =
+                auth_store.delete_session_by_id(&sid).await
+            {
+                warn!(kind = mongo_error_kind(&error), "failed to delete expired session");
             }
 
             return Err(ApiError::unauthorized());
@@ -245,8 +247,10 @@ impl AuthenticatedSession {
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?
         else {
-            if let Err(error) = auth_store.delete_session_by_id(&sid).await {
-                warn!(%error, "failed to delete orphaned session");
+            if let Err(AuthStoreError::Database(error)) =
+                auth_store.delete_session_by_id(&sid).await
+            {
+                warn!(kind = mongo_error_kind(&error), "failed to delete orphaned session");
             }
 
             return Err(ApiError::unauthorized());
@@ -382,6 +386,7 @@ mod tests {
         session: Mutex<Option<SessionRecord>>,
         user: Mutex<Option<UserRecord>>,
         fail_reads: AtomicBool,
+        fail_deletes: AtomicBool,
     }
 
     impl MemoryAuthStore {
@@ -392,6 +397,7 @@ mod tests {
                 session: Mutex::new(Some(principal.session)),
                 user: Mutex::new(Some(principal.user)),
                 fail_reads: AtomicBool::new(false),
+                fail_deletes: AtomicBool::new(false),
             }
         }
 
@@ -472,6 +478,10 @@ mod tests {
             &'a self,
             _sid: &'a str,
         ) -> BoxFuture<'a, Result<(), AuthStoreError>> {
+            if self.fail_deletes.load(Ordering::Relaxed) {
+                return ready(Err(store_error())).boxed();
+            }
+
             self.session.lock().expect("session lock").take();
 
             ready(Ok(())).boxed()
@@ -635,6 +645,30 @@ mod tests {
         );
         assert!(store.session.lock().expect("session lock").is_none());
 
+        assert_eq!(
+            status(&router, "/user", Some("sid=test-session")).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_session_cleanup_still_denies_access() {
+        let store = Arc::new(MemoryAuthStore::new());
+        store.fail_deletes.store(true, Ordering::Relaxed);
+        let router = router(store.clone());
+        store.session.lock().expect("session lock").as_mut().expect("session").expires_at =
+            DateTime::from_millis(0);
+
+        assert_eq!(
+            status(&router, "/user", Some("sid=test-session")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(store.session.lock().expect("session lock").is_some());
+
+        // A still-existing session with a deleted owner must also be rejected.
+        store.session.lock().expect("session lock").as_mut().expect("session").expires_at =
+            DateTime::from_millis(i64::MAX);
+        store.user.lock().expect("user lock").take();
         assert_eq!(
             status(&router, "/user", Some("sid=test-session")).await,
             StatusCode::UNAUTHORIZED

@@ -290,13 +290,6 @@ export function buildTerritoryState(
   };
 }
 
-export function buildTerritoryOwnership(
-  buildings: Building[],
-  structures: readonly TerritoryStructure[] = []
-): TerritoryOwnership {
-  return buildTerritoryState(buildings, structures).ownership;
-}
-
 export function buildTerritoryOverviewFromCells(
   source: Iterable<TerritoryCell>
 ): TerritoryOverview {

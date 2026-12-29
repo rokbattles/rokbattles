@@ -492,6 +492,69 @@ mod tests {
     }
 
     #[test]
+    fn boolean_fields_distinguish_false_from_absent_and_invalid_values() {
+        let input = json!({"read": false, "deleted": null, "starred": "false", "claimed": 0});
+        let object = require_object(&input).unwrap();
+
+        assert_eq!(require_bool_field(object, "read"), Ok(false));
+        assert_eq!(optional_bool_field(object, "read"), Ok(Some(false)));
+        assert_eq!(optional_bool_field(object, "deleted"), Ok(None));
+        assert_eq!(optional_bool_field(object, "missing"), Ok(None));
+        assert_eq!(
+            require_bool_field(object, "missing"),
+            Err(ExtractError::MissingField { field: "missing" })
+        );
+        assert_eq!(
+            require_bool_field(object, "deleted"),
+            Err(ExtractError::InvalidFieldType { field: "deleted", expected: "boolean" })
+        );
+        for field in ["starred", "claimed"] {
+            let error = ExtractError::InvalidFieldType { field, expected: "boolean" };
+            assert_eq!(require_bool_field(object, field), Err(error.clone()));
+            assert_eq!(optional_bool_field(object, field), Err(error));
+        }
+    }
+
+    #[test]
+    fn numeric_defaults_preserve_fractions_and_reject_invalid_counts() {
+        let input = json!({"count": null, "rate": 1.25, "total": "42"});
+        let object = require_object(&input).unwrap();
+
+        for field in ["missing", "count"] {
+            assert_eq!(optional_u64_field_or_zero(object, field), Ok(0));
+            assert_eq!(optional_number_field_or_zero(object, field), Ok(json!(0)));
+        }
+        assert_eq!(require_number_field(object, "rate"), Ok(json!(1.25)));
+        assert_eq!(optional_number_field_or_zero(object, "rate"), Ok(json!(1.25)));
+        for field in ["rate", "total"] {
+            assert_eq!(
+                optional_u64_field_or_zero(object, field),
+                Err(ExtractError::InvalidFieldType { field, expected: "unsigned integer" })
+            );
+        }
+        let error = ExtractError::InvalidFieldType { field: "total", expected: "number" };
+        assert_eq!(require_number_field(object, "total"), Err(error.clone()));
+        assert_eq!(optional_number_field_or_zero(object, "total"), Err(error));
+    }
+
+    #[test]
+    fn optional_integer_strings_require_in_range_untrimmed_decimal_values() {
+        let input = json!({
+            "max": u64::MAX.to_string(), "overflow": "18446744073709551616",
+            "space": " 7", "float": 7.0, "negative": -1, "flag": true, "empty": null
+        });
+        let object = require_object(&input).unwrap();
+
+        assert_eq!(optional_u64_or_string_field(object, "max"), Ok(Some(u64::MAX)));
+        assert_eq!(optional_u64_or_string_field(object, "empty"), Ok(None));
+        for field in ["overflow", "space", "float", "negative", "flag"] {
+            let error = ExtractError::InvalidFieldType { field, expected: "unsigned integer" };
+            assert_eq!(require_u64_or_string_field(object, field), Err(error.clone()));
+            assert_eq!(optional_u64_or_string_field(object, field), Err(error));
+        }
+    }
+
+    #[test]
     fn optional_object_treats_empty_array_as_missing() {
         let value = json!({ "missing": [], "present": {} });
         let object = value.as_object().expect("object");

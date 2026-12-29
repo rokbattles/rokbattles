@@ -61,6 +61,8 @@ pub fn router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
             get(desktop::login),
             post(desktop::exchange),
         ))
+        // Protect redirects carrying login state and responses that set or clear a session.
+        .layer(middleware::from_fn(oidc::private_response))
 }
 
 fn limited_routes<S: Clone + Send + Sync + 'static>(
@@ -215,7 +217,13 @@ async fn get_discord_callback(
     let desktop_login = oauth_state.desktop.clone();
     match (finish_discord_login(&state, &code, oauth_state).await, desktop_login) {
         (Err(error), Some(login)) => {
-            tracing::warn!(%error, "desktop Discord sign-in failed");
+            // Internal errors may contain database command data; log only the outcome.
+            tracing::warn!(
+                internal = matches!(&error, ApiError::Internal(_)),
+                authorization_denied =
+                    matches!(&error, ApiError::Unauthorized | ApiError::Forbidden(_)),
+                "desktop Discord sign-in failed"
+            );
             desktop::callback(&login, "error", "sign_in_failed")
         }
         (result, _) => result,
@@ -246,17 +254,13 @@ async fn finish_discord_login(
     }
 
     let destination = oauth_state.oidc_request.as_deref().map(oidc::resume_path);
-    let mut response = create_browser_session(
+    create_browser_session(
         state.auth_store.as_ref(),
         user_id,
         DateTime::now(),
         destination.as_deref().unwrap_or("/"),
     )
-    .await?;
-    if destination.is_some() {
-        oidc::set_private_headers(response.headers_mut());
-    }
-    Ok(response)
+    .await
 }
 
 /// Creates a browser session and redirects home with its session cookie.

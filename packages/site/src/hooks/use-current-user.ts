@@ -22,6 +22,7 @@ export function useCurrentUser(options: UseCurrentUserOptions = {}) {
   const [user, setUser] = useState<CurrentUser | null>(initialUser ?? null);
   const [loading, setLoading] = useState(!hasInitialUser);
   const mountedRef = useRef(true);
+  const activeRequest = useRef<AbortController | null>(null);
   const { setGovernors } = use(GovernorContext);
 
   const fetchUser = useCallback(
@@ -30,14 +31,19 @@ export function useCurrentUser(options: UseCurrentUserOptions = {}) {
         return;
       }
 
+      activeRequest.current?.abort();
+      const controller = new AbortController();
+      activeRequest.current = controller;
+      const { signal } = controller;
+
       if (showLoading) {
         setLoading(true);
       }
 
       try {
-        const response = await fetch("/proxy/v1/auth/me");
+        const response = await fetch("/proxy/v1/auth/me", { signal });
 
-        if (!mountedRef.current) {
+        if (signal.aborted) {
           return;
         }
 
@@ -52,11 +58,13 @@ export function useCurrentUser(options: UseCurrentUserOptions = {}) {
         }
 
         const payload = (await response.json()) as CurrentUserResponse;
+        if (signal.aborted) return;
+
         const nextUser = payload?.user ?? null;
         setUser(nextUser);
         setGovernors(nextUser?.claimedGovernors ?? []);
       } catch (err) {
-        if (!mountedRef.current) {
+        if (signal.aborted) {
           return;
         }
 
@@ -64,8 +72,9 @@ export function useCurrentUser(options: UseCurrentUserOptions = {}) {
         setUser(null);
         setGovernors([]);
       } finally {
-        if (mountedRef.current && showLoading) {
-          setLoading(false);
+        if (!signal.aborted) {
+          activeRequest.current = null;
+          if (showLoading) setLoading(false);
         }
       }
     },
@@ -80,6 +89,7 @@ export function useCurrentUser(options: UseCurrentUserOptions = {}) {
 
     return () => {
       mountedRef.current = false;
+      activeRequest.current?.abort();
     };
   }, [fetchUser, hasInitialUser]);
 

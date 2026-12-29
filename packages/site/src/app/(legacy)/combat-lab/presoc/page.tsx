@@ -5,8 +5,6 @@ import { CombatLabPage } from "@/components/combat-lab/combat-lab-page";
 // See: https://nextjs.org/docs/app/guides/migrating-to-cache-components
 export const instant = false;
 
-export default function Page(props: {
-  searchParams: Promise<{ primary?: string; secondary?: string }>;
-}) {
+export default function Page(props: PageProps<"/combat-lab/presoc">) {
   return <CombatLabPage {...props} season="presoc" />;
 }

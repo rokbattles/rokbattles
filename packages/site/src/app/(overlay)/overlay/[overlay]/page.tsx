@@ -7,7 +7,7 @@ import { getOverlayCommanders } from "@/lib/(app)/overlay-commanders";
 // See: https://nextjs.org/docs/app/guides/migrating-to-cache-components
 export const instant = false;
 
-export default async function Page({ params }: { params: Promise<{ overlay: string }> }) {
+export default async function Page({ params }: PageProps<"/overlay/[overlay]">) {
   const { overlay } = await params;
 
   if (!/^ov_[A-Za-z0-9_-]{43}$/.test(overlay)) {

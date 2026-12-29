@@ -215,24 +215,31 @@ pub(super) mod tests {
     pub(in crate::watcher) async fn respond_once(
         response: String,
     ) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local API");
-        let url = format!("http://{}/v2/upload", listener.local_addr().expect("local address"));
-
+        let (url, serve) = bind_upload_api(response).await;
         let task = tokio::spawn(async move {
-            tokio::time::timeout(Duration::from_secs(5), async move {
-                let (mut stream, _) = listener.accept().await.expect("accept upload");
-                let request = read_request(&mut stream).await;
-
-                stream.write_all(response.as_bytes()).await.expect("write API response");
-                stream.shutdown().await.expect("close response");
-
-                request
-            })
-            .await
-            .expect("local API completed within timeout")
+            tokio::time::timeout(Duration::from_secs(5), serve)
+                .await
+                .expect("local API completed within timeout")
         });
 
         (url, task)
+    }
+
+    pub(in crate::watcher) async fn bind_upload_api(
+        response: String,
+    ) -> (String, impl Future<Output = Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local API");
+        let url = format!("http://{}/v2/upload", listener.local_addr().expect("local address"));
+
+        (url, async move {
+            let (mut stream, _) = listener.accept().await.expect("accept upload");
+            let request = read_request(&mut stream).await;
+
+            stream.write_all(response.as_bytes()).await.expect("write API response");
+            stream.shutdown().await.expect("close response");
+
+            request
+        })
     }
 
     pub(in crate::watcher) async fn read_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {

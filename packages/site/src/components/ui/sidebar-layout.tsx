@@ -2,11 +2,19 @@
 
 import { cn } from "cn";
 import { Menu } from "lucide-react";
+import dynamic from "next/dynamic";
 import type React from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { NavbarItem } from "@/components/ui/navbar";
-import { MobileSidebar } from "./mobile-sidebar";
 import { SidebarContext } from "./sidebar-context";
+
+const MobileSidebar = dynamic(() => import("./mobile-sidebar").then((mod) => mod.MobileSidebar), {
+  loading: () => (
+    <span role="status" className="sr-only">
+      Loading navigation…
+    </span>
+  ),
+});
 
 export function SidebarLayout({
   breadcrumbs,
@@ -19,6 +27,8 @@ export function SidebarLayout({
   fullWidth?: boolean;
 }>) {
   const [showSidebar, setShowSidebar] = useState(false);
+  const [hasOpenedSidebar, setHasOpenedSidebar] = useState(false);
+  const navigationTrigger = useRef<HTMLButtonElement>(null);
   const [collapsed, setCollapsed] = useState(false);
 
   return (
@@ -31,9 +41,15 @@ export function SidebarLayout({
       </div>
 
       {/* Sidebar on mobile */}
-      <MobileSidebar open={showSidebar} close={() => setShowSidebar(false)}>
-        {sidebar}
-      </MobileSidebar>
+      {hasOpenedSidebar && (
+        <MobileSidebar
+          open={showSidebar}
+          close={() => setShowSidebar(false)}
+          finalFocus={navigationTrigger}
+        >
+          {sidebar}
+        </MobileSidebar>
+      )}
 
       {/* Content */}
       <div
@@ -46,8 +62,13 @@ export function SidebarLayout({
           <header className="flex min-h-14 items-center gap-3 border-white/10 border-b bg-zinc-950/40 px-4 py-2 lg:rounded-t-lg lg:gap-4 lg:px-6 lg:py-1">
             <NavbarItem
               className="shrink-0 lg:hidden"
-              onClick={() => setShowSidebar(true)}
+              ref={navigationTrigger}
+              onClick={() => {
+                setHasOpenedSidebar(true);
+                setShowSidebar(true);
+              }}
               aria-label="Open navigation"
+              aria-haspopup="dialog"
             >
               <Menu data-slot="icon" aria-hidden="true" />
             </NavbarItem>

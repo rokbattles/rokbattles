@@ -113,11 +113,37 @@ export function reportPageUrl(
   return endpoint + query;
 }
 
+export class ReportFilterError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export async function loadReportPage<Row>(
   url: string,
   signal: AbortSignal
 ): Promise<ReportsListResponse<Row>> {
   const response = await fetch(url, { cache: "no-store", signal });
+  if (response.status === 400) {
+    const body: unknown = await response.json().catch(() => null);
+    if (
+      body &&
+      typeof body === "object" &&
+      "code" in body &&
+      typeof body.code === "string" &&
+      (body.code === "report_filters_conflict" ||
+        body.code === "report_filter_requires_receiver" ||
+        body.code === "report_subtype_invalid") &&
+      "message" in body &&
+      typeof body.message === "string" &&
+      body.message.trim()
+    ) {
+      throw new ReportFilterError(body.code, body.message);
+    }
+  }
   if (!response.ok) throw new Error("Failed to fetch reports");
   return response.json();
 }

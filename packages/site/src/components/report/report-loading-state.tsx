@@ -1,10 +1,10 @@
 "use client";
 
-export function ReportLoadingState() {
+export function ReportLoadingState({ message }: { message: string }) {
   return (
     <>
       <span className="sr-only" role="status" aria-live="polite">
-        Loading report...
+        {message}
       </span>
       <div className="space-y-6" aria-hidden="true">
         {[0, 1].map((index) => (

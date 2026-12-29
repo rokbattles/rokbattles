@@ -1,5 +1,6 @@
 import "server-only";
 
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import {
   type CombatLabPreviewData,
@@ -52,9 +53,17 @@ export async function fetchCombatLabPreview(options: {
     secondary: options.secondary.toString(),
   });
   const apiUrl = process.env.API_URL || "http://localhost:8001";
+  const apiHeaders = new Headers();
+  // Preserve the Cloudflare client identity on the server-to-API request.
+  const clientIp = (await headers()).get("cf-connecting-ip");
+  if (clientIp !== null) {
+    apiHeaders.set("cf-connecting-ip", clientIp);
+  }
+
   const response = await fetch(
     `${apiUrl.replace(/\/$/, "")}/v2/global/combat-lab${options.season === "presoc" ? "/presoc" : ""}?${params}`,
     {
+      headers: apiHeaders,
       cache: "no-store",
     }
   );

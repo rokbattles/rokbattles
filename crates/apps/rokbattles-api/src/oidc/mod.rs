@@ -276,7 +276,7 @@ pub(crate) fn same_origin(headers: &HeaderMap, expected: &str) -> Result<(), Api
 
 fn storage_error(error: mongodb::error::Error) -> ApiError {
     // Database errors can include command data, such as token hashes or callback URLs.
-    tracing::error!(kind = ?std::mem::discriminant(&*error.kind), "OIDC storage operation failed");
+    tracing::error!(kind = crate::db::mongo_error_kind(&error), "OIDC storage operation failed");
     ApiError::internal("OIDC storage operation failed")
 }
 

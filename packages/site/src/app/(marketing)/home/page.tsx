@@ -8,10 +8,8 @@ import { Hero } from "@/components/(marketing)/hero";
 import { ProjectSupport } from "@/components/(marketing)/project-support";
 import { ReportOverview } from "@/components/(marketing)/report-overview";
 
-// @next-codemod-ignore Cache Components adoption: this segment temporarily allows blocking.
-// Remove this opt-out after verifying the segment passes validation without it.
-// See: https://nextjs.org/docs/app/guides/migrating-to-cache-components
-export const instant = false;
+export const instant = true;
+export const ensureStatic = "navigation";
 
 export default function HomePage() {
   return (

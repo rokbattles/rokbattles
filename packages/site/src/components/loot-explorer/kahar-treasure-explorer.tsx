@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Subheading } from "@/components/ui/heading";
 import { fetchKaharTreasureLoot, type KaharTreasureLootDocument } from "@/lib/loot-explorer/api";
 import { LootExplorerLayout } from "./loot-explorer-layout";
 import { LootExplorerStatus } from "./loot-explorer-status";
 import { LootExplorerSummary } from "./loot-explorer-summary";
-import { LootTable } from "./loot-table";
+import { LootSlots } from "./loot-slots";
 
 export function KaharTreasureExplorer() {
   const [item, setItem] = useState<KaharTreasureLootDocument | null>(null);
@@ -60,15 +59,7 @@ export function KaharTreasureExplorerContent({ item }: { item: KaharTreasureLoot
           { label: "AP used", value: item?.totals.apUsed ?? 0 },
         ]}
       />
-
-      <div className="space-y-8">
-        {item?.slots.map((slot) => (
-          <section key={slot.slot} className="space-y-3">
-            <Subheading level={3}>{`Slot ${slot.slot.toString()}`}</Subheading>
-            <LootTable loot={slot.loot} />
-          </section>
-        ))}
-      </div>
+      <LootSlots slots={item?.slots} />
     </LootExplorerLayout>
   );
 }

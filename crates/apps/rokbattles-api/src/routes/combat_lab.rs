@@ -1,25 +1,45 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Query, State},
     http::StatusCode,
+    middleware,
     response::IntoResponse,
+    routing::get,
 };
-use futures::TryStreamExt;
+use futures::{TryStream, TryStreamExt};
+use mongodb::bson::raw::RawArrayBuf;
 use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
-    options::{FindOneOptions, FindOptions},
+    options::FindOneOptions,
 };
 use rokbattles_bson::{bson_to_f64, bson_to_i64};
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 
-use crate::{db::ReportsStore, error::ApiError, state::AppState};
+use crate::{
+    db::ReportsStore,
+    error::ApiError,
+    rate_limit::{self, RateLimitMode, RateLimiter},
+    state::AppState,
+};
+
+pub(super) fn router(mode: RateLimitMode) -> Router<Arc<AppState>> {
+    let limiter = Arc::new(RateLimiter::new(mode, 2, Duration::from_millis(500)));
+
+    Router::new()
+        .route("/global/combat-lab", get(get_pairing))
+        .route("/global/combat-lab/rankings", get(get_rankings))
+        .route("/global/combat-lab/presoc", get(get_pairing_presoc))
+        .route("/global/combat-lab/rankings/presoc", get(get_rankings_presoc))
+        .route_layer(middleware::from_fn_with_state(limiter, rate_limit::enforce))
+}
 
 const ARMAMENTS_YAML: &str = include_str!("../../../../../datasets/armaments.yaml");
 static ARMAMENT_MAXIMUMS: LazyLock<Option<BTreeMap<i64, f64>>> =
@@ -160,35 +180,26 @@ async fn pairing_response(
         .ok_or_else(|| ApiError::internal("invalid embedded armament dataset"))?;
 
     let cursor = collection
+        .clone_with_type::<PairingChunk>()
         .find(doc! {
             "k": { "$in": [1_i64, 2_i64] },
             "p": primary,
             "s": secondary,
             "g": generation,
         })
-        .projection(doc! { "_id": 0, "k": 1, "m": 1, "q": 1, "v": 1 })
+        .projection(doc! { "_id": 0, "k": 1, "v": 1 })
         .sort(doc! { "k": 1, "m": 1, "q": 1 })
         .await
         .map_err(internal_mongo)?;
-    let chunks: Vec<Document> = cursor.try_collect().await.map_err(internal_mongo)?;
-    let mut performance = Vec::new();
-    let mut loadouts = Vec::new();
-    for chunk in chunks {
-        let kind = direct_i64(&chunk, "k")
-            .ok_or_else(|| ApiError::internal("compact Combat Lab chunk is missing its kind"))?;
-        let values = chunk.get_array("v").map_err(|error| {
-            ApiError::internal(format!("invalid compact Combat Lab chunk: {error}"))
-        })?;
-        append_chunk(kind, values, &mut performance, &mut loadouts);
-    }
+    let chunks = PairingChunks::from_stream(cursor).await?;
 
     let response = CombatLabV2Response {
         generated_at_ms: generation.timestamp_millis(),
         pairing: Pairing { primary_commander_id: primary, secondary_commander_id: secondary },
         drastc,
         summaries,
-        performance,
-        loadouts,
+        performance: chunks.performance,
+        loadouts: chunks.loadouts,
         armament_maximums,
     };
     Ok((StatusCode::OK, [("Cache-Control", "public, max-age=3600")], Json(response)))
@@ -218,11 +229,12 @@ async fn rankings_response(
     let collection = season.rankings.clone_with_type::<RawCombatLabRankingDocument>();
     let cursor = collection
         .find(season.rankings_filter())
-        .with_options(rankings_find_options(request))
+        .projection(rankings_projection())
         .await
         .map_err(internal_mongo)?;
-    let documents: Vec<RawCombatLabRankingDocument> =
+    let mut documents: Vec<RawCombatLabRankingDocument> =
         cursor.try_collect().await.map_err(internal_mongo)?;
+    request.sort(&mut documents);
 
     Ok((
         StatusCode::OK,
@@ -262,15 +274,15 @@ impl RankingsSort {
         }
     }
 
-    fn mongo_path(self) -> &'static str {
+    fn score(self, score: &RawCombatLabRankingScore) -> f64 {
         match self {
-            Self::Overall => "drastc.overall",
-            Self::Damage => "drastc.breakdown.damage.score",
-            Self::Rage => "drastc.breakdown.rage.score",
-            Self::Assist => "drastc.breakdown.assist.score",
-            Self::Sustainability => "drastc.breakdown.sustainability.score",
-            Self::Trade => "drastc.breakdown.trade.score",
-            Self::Consistency => "drastc.breakdown.consistency.score",
+            Self::Overall => score.overall,
+            Self::Damage => score.breakdown.damage.score,
+            Self::Rage => score.breakdown.rage.score,
+            Self::Assist => score.breakdown.assist.score,
+            Self::Sustainability => score.breakdown.sustainability.score,
+            Self::Trade => score.breakdown.trade.score,
+            Self::Consistency => score.breakdown.consistency.score,
         }
     }
 }
@@ -289,12 +301,25 @@ impl RankingsDirection {
             _ => None,
         }
     }
+}
 
-    fn mongo_order(self) -> i32 {
-        match self {
-            Self::Ascending => 1,
-            Self::Descending => -1,
-        }
+impl RankingsRequest {
+    // All rows are returned. Sorting the projected values in place avoids
+    // buffering the larger score documents for a blocking sort in MongoDB.
+    fn sort(self, documents: &mut [RawCombatLabRankingDocument]) {
+        documents.sort_unstable_by(|left, right| {
+            let a = self.sort_by.score(&left.drastc);
+            let b = self.sort_by.score(&right.drastc);
+            // As in MongoDB, NaN sorts before other numbers and signed zeros tie.
+            let order = a.partial_cmp(&b).unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()));
+            let order = match self.direction {
+                RankingsDirection::Ascending => order,
+                RankingsDirection::Descending => order.reverse(),
+            };
+            order
+                .then_with(|| left.primary_commander_id.cmp(&right.primary_commander_id))
+                .then_with(|| left.secondary_commander_id.cmp(&right.secondary_commander_id))
+        });
     }
 }
 
@@ -307,14 +332,6 @@ fn parse_rankings_request(params: &FxHashMap<String, String>) -> Result<Rankings
             .ok_or_else(|| ApiError::bad_request("Invalid direction"))
     })?;
     Ok(RankingsRequest { sort_by, direction })
-}
-
-fn rankings_find_options(request: RankingsRequest) -> FindOptions {
-    let mut sort = Document::new();
-    sort.insert(request.sort_by.mongo_path(), request.direction.mongo_order());
-    sort.insert("primary_commander_id", 1);
-    sort.insert("secondary_commander_id", 1);
-    FindOptions::builder().projection(rankings_projection()).sort(sort).build()
 }
 
 fn rankings_projection() -> Document {
@@ -334,11 +351,52 @@ fn rankings_projection() -> Document {
     }
 }
 
-fn append_chunk(kind: i64, values: &[Bson], performance: &mut Vec<Bson>, loadouts: &mut Vec<Bson>) {
-    match kind {
-        1 => performance.extend(values.iter().cloned()),
-        2 => loadouts.extend(values.iter().cloned()),
-        _ => {}
+#[derive(Debug, Default)]
+struct PairingChunks {
+    performance: ChunkValues,
+    loadouts: ChunkValues,
+}
+
+#[derive(Deserialize)]
+struct PairingChunk {
+    #[serde(rename = "k")]
+    kind: Bson,
+    #[serde(rename = "v")]
+    values: RawArrayBuf,
+}
+
+/// Keep the compact tuples in BSON until JSON encoding. Flatten only the
+/// outer chunk boundary, preserving the order and nesting of every row.
+#[derive(Debug, Default)]
+struct ChunkValues(Vec<RawArrayBuf>);
+
+impl Serialize for ChunkValues {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut rows = serializer.serialize_seq(None)?;
+        for chunk in &self.0 {
+            for row in chunk {
+                rows.serialize_element(&row.map_err(serde::ser::Error::custom)?)?;
+            }
+        }
+        rows.end()
+    }
+}
+
+impl PairingChunks {
+    async fn from_stream<S>(mut chunks: S) -> Result<Self, ApiError>
+    where
+        S: TryStream<Ok = PairingChunk, Error = mongodb::error::Error> + Unpin,
+    {
+        let mut result = Self::default();
+        while let Some(chunk) = chunks.try_next().await.map_err(internal_mongo)? {
+            match bson_to_i64(&chunk.kind) {
+                Some(1) => result.performance.0.push(chunk.values),
+                Some(2) => result.loadouts.0.push(chunk.values),
+                Some(_) => {}
+                None => return Err(ApiError::internal("invalid compact Combat Lab chunk kind")),
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -399,10 +457,6 @@ fn tuple_f64(values: &[Bson], index: usize) -> Result<f64, ApiError> {
         .get(index)
         .and_then(bson_to_f64)
         .ok_or_else(|| ApiError::internal(format!("compact tuple index {index} is not numeric")))
-}
-
-fn direct_i64(document: &Document, key: &str) -> Option<i64> {
-    document.get(key).and_then(bson_to_i64)
 }
 
 fn internal_mongo(error: mongodb::error::Error) -> ApiError {
@@ -515,8 +569,8 @@ struct CombatLabV2Response<'a> {
     pairing: Pairing,
     drastc: Option<DrastcScore>,
     summaries: Vec<Bson>,
-    performance: Vec<Bson>,
-    loadouts: Vec<Bson>,
+    performance: ChunkValues,
+    loadouts: ChunkValues,
     armament_maximums: &'a BTreeMap<i64, f64>,
 }
 
@@ -551,7 +605,224 @@ struct Pairing {
 
 #[cfg(test)]
 mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, header},
+        response::Response,
+    };
+    use serde_json::json;
+    use tower::ServiceExt;
+
     use super::*;
+    use crate::{
+        build_router,
+        db::{GameLocalizationStore, GameQueryStore, MongoAuthStore, TerritoryPlannerV2Store},
+        state::DiscordOAuthConfig,
+    };
+
+    // Invalid pairing/ranking queries reach validation without accessing MongoDB.
+    const INVALID_REQUESTS: [&str; 4] = [
+        "/v2/global/combat-lab",
+        "/v2/global/combat-lab/presoc",
+        "/v2/global/combat-lab/rankings?sort=invalid",
+        "/v2/global/combat-lab/rankings/presoc?sort=invalid",
+    ];
+
+    async fn test_router(mode: RateLimitMode) -> Router {
+        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1")
+            .await
+            .expect("construct client without connecting");
+        let database = client.database("unused");
+        let state = Arc::new(AppState::new(
+            Arc::new(MongoAuthStore::new(database.clone())),
+            GameQueryStore::new(database.clone()),
+            GameLocalizationStore::new(database.clone()),
+            ReportsStore::new(database.clone()),
+            TerritoryPlannerV2Store::new(database),
+            DiscordOAuthConfig {
+                client_id: String::new(),
+                client_secret: String::new(),
+                redirect_uri: String::new(),
+            },
+            None,
+        ));
+
+        // Any database lookup fails immediately without depending on a server timeout.
+        client.shutdown().await;
+        build_router(state, mode)
+    }
+
+    async fn request(app: &Router, uri: &str, ip: Option<&str>) -> Response {
+        let mut request = Request::builder().uri(uri);
+        if let Some(ip) = ip {
+            request = request.header("cf-connecting-ip", ip);
+        }
+
+        app.clone().oneshot(request.body(Body::empty()).expect("request")).await.expect("response")
+    }
+
+    #[tokio::test]
+    async fn combat_lab_routes_share_a_two_request_client_budget() {
+        let app = test_router(RateLimitMode::Cloudflare).await;
+
+        for uri in INVALID_REQUESTS {
+            assert_eq!(request(&app, uri, None).await.status(), StatusCode::FORBIDDEN);
+        }
+
+        let ip = Some("192.0.2.1");
+        for uri in &INVALID_REQUESTS[..2] {
+            assert_eq!(request(&app, uri, ip).await.status(), StatusCode::BAD_REQUEST);
+        }
+
+        for uri in &INVALID_REQUESTS[2..] {
+            let response = request(&app, uri, ip).await;
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+
+        assert_eq!(
+            request(&app, INVALID_REQUESTS[2], Some("192.0.2.2")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(request(&app, "/health", None).await.status(), StatusCode::OK);
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(request(&app, INVALID_REQUESTS[3], ip).await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn combat_lab_local_mode_leaves_routes_unlimited() {
+        let app = test_router(RateLimitMode::Local).await;
+
+        for uri in INVALID_REQUESTS {
+            assert_eq!(request(&app, uri, None).await.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn rankings_distinguish_invalid_queries_from_storage_failures() {
+        let app = test_router(RateLimitMode::Local).await;
+        for suffix in ["", "/presoc"] {
+            for (query, status, error) in [
+                ("sort=unknown", StatusCode::BAD_REQUEST, "Invalid sort"),
+                ("sort=trade&direction=up", StatusCode::BAD_REQUEST, "Invalid direction"),
+                (
+                    "sort=trade&direction=asc",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal-server-error",
+                ),
+            ] {
+                let uri = format!("/v2/global/combat-lab/rankings{suffix}?{query}");
+                let response = request(&app, &uri, None).await;
+                assert_eq!(response.status(), status, "{uri}");
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                let body = to_bytes(response.into_body(), 1024).await.expect("error body");
+                let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON error");
+                assert_eq!(body, json!({ "error": error }), "{uri}");
+            }
+        }
+    }
+
+    fn ranking(primary: i64, millis: i64) -> RawCombatLabRankingDocument {
+        mongodb::bson::from_document::<RawCombatLabRankingDocument>(doc! {
+            "primary_commander_id": primary,
+            "secondary_commander_id": 7,
+            "refreshed_at": DateTime::from_millis(millis),
+            "drastc": {
+                "overall": 7.5,
+                "confidence": { "score": 8.0, "unique_governors": 12, "effective_governors": 9.5 },
+                "breakdown": {
+                    "damage": { "score": 1.0 }, "rage": { "score": 2.0 },
+                    "assist": { "score": 3.0 }, "sustainability": { "score": 4.0 },
+                    "trade": { "score": 5.0 }, "consistency": { "score": 6.0 },
+                },
+            },
+        })
+        .expect("ranking document")
+    }
+
+    #[test]
+    fn rankings_sort_by_requested_score_then_both_commander_ids() {
+        let mut documents = [ranking(3, 0), ranking(2, 0), ranking(1, 0), ranking(1, 0)];
+        documents[3].secondary_commander_id = 5;
+        documents[0].drastc.overall = 9.0;
+        let ids = |rows: &[RawCombatLabRankingDocument]| {
+            rows.iter()
+                .map(|row| (row.primary_commander_id, row.secondary_commander_id))
+                .collect::<Vec<_>>()
+        };
+        parse_rankings_request(&FxHashMap::default())
+            .expect("default ranking")
+            .sort(&mut documents);
+        assert_eq!(ids(&documents), [(3, 7), (1, 5), (1, 7), (2, 7)]);
+
+        for (name, score) in [
+            ("damage", 1.0),
+            ("rage", 2.0),
+            ("assist", 3.0),
+            ("sustainability", 4.0),
+            ("trade", 5.0),
+            ("consistency", 6.0),
+        ] {
+            let params = FxHashMap::from_iter([
+                ("sort".into(), name.into()),
+                ("direction".into(), "asc".into()),
+            ]);
+            let request = parse_rankings_request(&params).expect("rankings query");
+            assert!((request.sort_by.score(&documents[0].drastc) - score).abs() < 1e-9);
+            assert_eq!(
+                rankings_projection().get_i32(format!("drastc.breakdown.{name}.score")),
+                Ok(1)
+            );
+            request.sort(&mut documents);
+            assert_eq!(ids(&documents), [(1, 5), (1, 7), (2, 7), (3, 7)]);
+        }
+    }
+
+    #[test]
+    fn ascending_scores_order_nan_first_and_break_signed_zero_ties_by_id() {
+        let mut documents = [ranking(2, 0), ranking(3, 0), ranking(1, 0), ranking(4, 0)];
+        for (row, score) in documents.iter_mut().zip([-0.0, f64::NAN, 0.0, -1.0]) {
+            row.drastc.breakdown.damage.score = score;
+        }
+        RankingsRequest { sort_by: RankingsSort::Damage, direction: RankingsDirection::Ascending }
+            .sort(&mut documents);
+        assert_eq!(documents.map(|row| row.primary_commander_id), [3, 4, 1, 2]);
+    }
+
+    #[test]
+    fn rankings_preserve_sorted_order_and_report_the_latest_refresh() {
+        let response = CombatLabRankingsResponse::from(vec![
+            ranking(3, 1000),
+            ranking(1, 3000),
+            ranking(2, 2000),
+        ]);
+        let body = serde_json::to_value(response).expect("rankings JSON");
+        assert_eq!(body["refreshedAt"], "1970-01-01T00:00:03Z");
+        assert_eq!(
+            body["items"][0],
+            json!({
+                "primaryCommanderId": 3, "secondaryCommanderId": 7,
+                "drastc": {
+                    "overall": 7.5,
+                    "confidence": { "score": 8.0, "uniqueGovernors": 12, "effectiveGovernors": 9.5 },
+                    "breakdown": {
+                        "damage": 1.0, "rage": 2.0, "assist": 3.0,
+                        "sustainability": 4.0, "trade": 5.0, "consistency": 6.0,
+                    },
+                },
+            })
+        );
+        assert_eq!(body["items"][1]["primaryCommanderId"], 1);
+        assert_eq!(body["items"][2]["primaryCommanderId"], 2);
+
+        let empty = CombatLabRankingsResponse::from(Vec::new());
+        assert_eq!(
+            serde_json::to_value(empty).expect("empty rankings"),
+            json!({"items": [], "refreshedAt": null})
+        );
+    }
 
     fn compact_drastc(confidence: f64) -> Bson {
         let category = Bson::Array(vec![1.0.into(), 2.0.into(), 3.0.into(), 4.0.into()]);
@@ -610,15 +881,45 @@ mod tests {
         assert_eq!(maximums.get(&10_002), Some(&0.02));
     }
 
-    #[test]
-    fn loadout_chunks_preserve_additive_inner_tuple_kinds() {
-        let skill_tuple = Bson::Array(vec![4_i64.into(), 1_000_i64.into(), 0_i64.into()]);
-        let mut performance = Vec::new();
-        let mut loadouts = Vec::new();
+    fn chunk(document: Document) -> mongodb::error::Result<PairingChunk> {
+        let bytes = mongodb::bson::to_vec(&document).map_err(mongodb::error::Error::custom)?;
+        mongodb::bson::from_slice(&bytes).map_err(mongodb::error::Error::custom)
+    }
 
-        append_chunk(2, std::slice::from_ref(&skill_tuple), &mut performance, &mut loadouts);
+    #[tokio::test]
+    async fn loadout_chunks_preserve_additive_inner_tuple_kinds_and_order() {
+        let chunks = futures::stream::iter([
+            chunk(doc! { "k": 1_i64, "v": [42_i64] }),
+            chunk(doc! { "k": 1_i64, "v": [] }),
+            chunk(doc! { "k": 1_i64, "v": [43_i64] }),
+            chunk(doc! { "k": 2_i64, "v": [[4_i64, 1_000_i64, 0_i64, [1, 2.5]]] }),
+            chunk(doc! { "k": 2, "v": [44_i64] }),
+        ]);
+        let result = PairingChunks::from_stream(chunks).await.expect("valid chunks");
 
-        assert!(performance.is_empty());
-        assert_eq!(loadouts, vec![skill_tuple]);
+        assert_eq!(json!(result.performance), json!([42, 43]));
+        assert_eq!(json!(result.loadouts), json!([[4, 1000, 0, [1, 2.5]], 44]));
+        assert_eq!(json!(ChunkValues::default()), json!([]));
+    }
+
+    #[tokio::test]
+    async fn chunk_stream_rejects_malformed_data_and_cursor_errors() {
+        for invalid in [
+            doc! { "v": [] },
+            doc! { "k": "x", "v": [] },
+            doc! { "k": 2_i64, "v": 1_i64 },
+            doc! { "k": 2, "v": {} },
+            doc! { "k": 1, "v": null },
+        ] {
+            let chunks =
+                futures::stream::iter([chunk(doc! { "k": 1_i64, "v": [42_i64] }), chunk(invalid)]);
+            assert!(matches!(PairingChunks::from_stream(chunks).await, Err(ApiError::Internal(_))));
+        }
+
+        let chunks = futures::stream::iter([
+            chunk(doc! { "k": 1_i64, "v": [42_i64] }),
+            Err(mongodb::error::Error::custom("cursor interrupted")),
+        ]);
+        assert!(matches!(PairingChunks::from_stream(chunks).await, Err(ApiError::Internal(_))));
     }
 }

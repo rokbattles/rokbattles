@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { cache } from "react";
 import type { DeveloperApp } from "@/lib/(app)/developer-apps";
 
 async function requestApps(path: string) {
@@ -38,11 +39,11 @@ export async function getDeveloperApps(): Promise<DeveloperApp[]> {
   return (await response.json()) as DeveloperApp[];
 }
 
-export async function getDeveloperApp(id: string): Promise<DeveloperApp> {
+export const getDeveloperApp = cache(async (id: string): Promise<DeveloperApp> => {
   if (!/^[a-f0-9]{24}$/i.test(id)) {
     notFound();
   }
 
   const response = await requestApps(`/${id}`);
   return (await response.json()) as DeveloperApp;
-}
+});
