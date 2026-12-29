@@ -204,11 +204,13 @@ impl ConfigStore {
                 continue;
             }
 
-            // An empty edit must not turn an unknown selection into an explicit removal.
-            if snapshot.is_some() || !dirs.is_empty() {
-                current.dirs = Some(dirs);
+            // A duplicate add or a stale removal needs no settings replacement.
+            // Leave an unknown selection unknown if the edit produced no directories.
+            if snapshot.as_deref().unwrap_or_default() == dirs {
+                return Ok(result);
             }
 
+            current.dirs = Some(dirs);
             self.save(current, &mut last_good)?;
             return Ok(result);
         }
@@ -1181,5 +1183,24 @@ mod tests {
             store.read(|_| {}).expect("settings").dirs,
             Some(vec!["concurrent-3".to_string()])
         );
+    }
+
+    #[test]
+    fn unchanged_directory_edits_leave_the_settings_file_intact() {
+        let dir = tempfile::tempdir().expect("settings directory");
+        let path = dir.path().join("config.json");
+        let original = br#"{"dirs":["mail"],"future_preference":true}"#;
+        fs::write(&path, original).expect("settings");
+        let store = ConfigStore::new(path.clone());
+
+        let count = store
+            .update_dirs(|dirs| {
+                dirs.retain(|dir| dir != "missing");
+                dirs.len()
+            })
+            .expect("remove unknown directory");
+
+        assert_eq!(count, 1);
+        assert_eq!(fs::read(path).expect("unchanged settings"), original);
     }
 }
