@@ -18,6 +18,7 @@ mod store;
 mod upload;
 
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Read as _},
     path::{Path, PathBuf},
@@ -96,22 +97,17 @@ pub fn reset_upload_state(app: &AppHandle) -> anyhow::Result<()> {
     UploadDb::for_app(app)?.reset()
 }
 
-fn truncate_reason(mut reason: String) -> String {
-    if reason.len() > MAX_REASON_BYTES {
-        let suffix = " [truncated]";
-        let mut end = MAX_REASON_BYTES - suffix.len();
-
-        while !reason.is_char_boundary(end) {
-            end -= 1;
-        }
-
-        reason.truncate(end);
-        reason.push_str(suffix);
-        // A shortened message must not retain the original, potentially large allocation.
-        reason.shrink_to_fit();
+fn truncate_reason<'a>(reason: impl Into<Cow<'a, str>>) -> String {
+    let reason = reason.into();
+    if reason.len() <= MAX_REASON_BYTES {
+        return reason.into_owned();
     }
 
-    reason
+    // Bound the copy itself for labels borrowed from a large decoded report.
+    let suffix = " [truncated]";
+    let end = reason.floor_char_boundary(MAX_REASON_BYTES - suffix.len());
+    let (prefix, _) = reason.split_at(end);
+    [prefix, suffix].concat()
 }
 
 fn apply_upload_result(
@@ -236,7 +232,7 @@ fn read_supported_mail(item: &QueuedUpload, now_ms: u128) -> Result<SupportedMai
 
     if rokbattles_mail_registry::detect_mail_type(&decoded).is_none() {
         let raw_type = rokbattles_mail_registry::raw_mail_type(&decoded).unwrap_or("Unknown");
-        let mail_type = truncate_reason(raw_type.to_string());
+        let mail_type = truncate_reason(raw_type);
 
         return Err(AttemptOutcome::Unsupported {
             reason: truncate_reason(format!(
@@ -433,6 +429,16 @@ mod tests {
             attempts: 0,
             not_before_ms: None,
         }
+    }
+
+    #[test]
+    fn borrowed_labels_keep_complete_characters_at_the_log_boundary() {
+        let label = "界".repeat(MAX_REASON_BYTES);
+        let shortened = truncate_reason(label.as_str());
+        assert!(shortened.ends_with(" [truncated]"));
+        assert!((MAX_REASON_BYTES - 2..=MAX_REASON_BYTES).contains(&shortened.len()));
+        assert_eq!(shortened, truncate_reason(label));
+        assert_eq!(truncate_reason("Battle"), "Battle");
     }
 
     #[test]
