@@ -15,7 +15,7 @@
 //! its sources, releasing payloads that have no remaining pending copy.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, LazyCell},
     collections::BTreeMap,
     fs, io,
     path::Path,
@@ -441,8 +441,11 @@ fn load_store(connection: &Connection) -> anyhow::Result<UploadStore> {
     }
 
     {
-        let pending_ids: FxHashSet<_> =
-            store.pending.keys().filter_map(|path| mail_id_for_path(path)).collect();
+        // A backlog can consist entirely of uncaptured sources. Only index them
+        // if there is a retained payload whose ownership needs validation.
+        let pending_ids = LazyCell::new(|| {
+            store.pending.keys().filter_map(|path| mail_id_for_path(path)).collect::<FxHashSet<_>>()
+        });
         let mut statement =
             transaction.prepare("SELECT mail_id, length(bytes) FROM prepared_mail")?;
 
