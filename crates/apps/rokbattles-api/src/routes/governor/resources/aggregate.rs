@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use futures::{TryStream, TryStreamExt};
 use mongodb::bson::Bson;
 use rokbattles_bson::{bson_to_f64_loose, bson_to_i64_loose};
@@ -107,7 +109,7 @@ where
     let mut total_reports = 0;
     let mut crystals_gain = ResourceTotals::default();
     let mut resources: FxHashMap<i64, ResourceTotals> = FxHashMap::default();
-    let mut daily_buckets: FxHashMap<String, DailyBucket> = FxHashMap::default();
+    let mut daily_buckets: FxHashMap<i64, DailyBucket> = FxHashMap::default();
 
     while let Some(mail) =
         mails.try_next().await.map_err(|error| ApiError::internal(error.to_string()))?
@@ -122,18 +124,21 @@ where
             continue;
         }
 
-        let Some(date_key) = date_key_utc(event_time_millis) else {
-            continue;
-        };
-
         let Some(rss) = mail.rss else {
             continue;
         };
 
+        // Format a UTC date only when opening a bucket, even for unordered reports.
+        let day = match daily_buckets.entry(event_time_millis.div_euclid(86_400_000)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(date) = date_key_utc(event_time_millis) else {
+                    continue;
+                };
+                entry.insert(DailyBucket::new(date))
+            }
+        };
         total_reports += 1;
-
-        let day =
-            daily_buckets.entry(date_key.clone()).or_insert_with(|| DailyBucket::new(date_key));
         day.reports += 1;
 
         if let Some(crystals_total) = extract_floor_non_negative_i64(rss.crystals_gain.as_ref())
@@ -311,6 +316,27 @@ mod tests {
         assert_eq!(aggregated.daily[1].reports, 2);
         assert_eq!(aggregated.daily[1].crystals_gain, 3);
         assert_eq!(find_daily_total(&aggregated.daily[1], 4), Some(1850));
+    }
+
+    #[tokio::test]
+    async fn unordered_reports_share_a_bucket_up_to_the_utc_day_boundary() {
+        let start = 1_735_689_600_000_i64;
+        let midnight = start + 86_400_000;
+        let range = GovernorDateRange {
+            start_millis: start,
+            end_millis: midnight + 86_400_000,
+            start: "2025-01-01".to_string(),
+            end: "2025-01-02".to_string(),
+        };
+        let mails = [midnight, start, midnight + 1, midnight - 1, range.end_millis]
+            .map(|time| Ok(build_mail(time, 1, 1.0, 0.0, 0.0)));
+        let response =
+            aggregate_resources(futures::stream::iter(mails), &range).await.expect("days");
+        assert_eq!(response.total_reports, 4);
+        assert_eq!(response.daily.len(), 2);
+        assert_eq!(response.daily[0].date, range.start);
+        assert_eq!(response.daily[1].date, range.end);
+        assert!(response.daily.iter().all(|day| day.reports == 2));
     }
 
     #[tokio::test]
