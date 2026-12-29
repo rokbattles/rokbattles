@@ -106,14 +106,14 @@ mod platform {
 #[cfg(target_arch = "x86_64")]
 mod platform {
     use std::arch::x86_64::{
-        __m128i, __m256i, _mm_loadu_si128, _mm_srli_si128, _mm256_cvtepu8_epi32, _mm256_hadd_epi32,
-        _mm256_mullo_epi32, _mm256_setr_epi32, _mm256_storeu_si256,
+        __m128i, _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_set1_epi16,
+        _mm_set1_epi32, _mm_storeu_si128,
     };
 
     use super::{MULTIPLIER_4, checksum_scalar};
 
     pub(super) fn checksum(hash: u64, bytes: &[u8]) -> u64 {
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("avx2") {
             // SAFETY: Runtime detection satisfies `checksum_avx2`'s AVX2 requirement. Its memory
             // operations derive their bounds from `bytes` and local arrays.
             unsafe { checksum_avx2(hash, bytes) }
@@ -124,30 +124,33 @@ mod platform {
 
     #[target_feature(enable = "avx2")]
     unsafe fn checksum_avx2(mut hash: u64, bytes: &[u8]) -> u64 {
-        // Repeat the four expansion coefficients in both 128-bit halves of the AVX2 vector.
-        let weights = _mm256_setr_epi32(35_937, 1_089, 33, 1, 35_937, 1_089, 33, 1);
+        const MULTIPLIER_8: u64 = MULTIPLIER_4 * MULTIPLIER_4;
+        const MULTIPLIER_16: u64 = MULTIPLIER_8.wrapping_mul(MULTIPLIER_8);
+
+        // Each adjacent byte pair contributes 33*a + b. The maximum is 8,670,
+        // so the signed saturating multiply-add cannot saturate.
+        let byte_weights = _mm_set1_epi16(i16::from_le_bytes([33, 1]));
+        // Join pairs into four-byte contributions using 33^2 and 1.
+        let pair_weights = _mm_set1_epi32((1 << 16) | 1_089);
         let (chunks, remainder) = bytes.as_chunks::<16>();
         for chunk in chunks {
-            // SAFETY: Each `chunk` contains the 16 initialized bytes read by `_mm_loadu_si128`;
-            // the intrinsic permits an unaligned address.
+            // SAFETY: Each chunk contains 16 initialized bytes. The load permits unaligned input.
             let input = unsafe { _mm_loadu_si128(chunk.as_ptr().cast::<__m128i>()) };
-            let low = _mm256_cvtepu8_epi32(input);
-            let high = _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(input));
-            let products_low = _mm256_mullo_epi32(low, weights);
-            let products_high = _mm256_mullo_epi32(high, weights);
-            let pairs = _mm256_hadd_epi32(products_low, products_high);
-            let sums = _mm256_hadd_epi32(pairs, pairs);
-            let mut lanes = [0_u32; 8];
-            // SAFETY: `lanes` provides writable storage for the eight `u32` lanes written by
-            // `_mm256_storeu_si256`; the intrinsic permits an unaligned address.
-            unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast::<__m256i>(), sums) };
+            let pairs = _mm_maddubs_epi16(input, byte_weights);
+            let sums = _mm_madd_epi16(pairs, pair_weights);
+            let mut lanes = [0_u32; 4];
+            // SAFETY: The four u32 lanes hold all 16 bytes of the unaligned store.
+            unsafe { _mm_storeu_si128(lanes.as_mut_ptr().cast::<__m128i>(), sums) };
 
-            // Horizontal additions operate within each 128-bit half. After two reductions the
-            // four input-order contributions occupy lanes 0, 4, 1, and 5, respectively.
-            let [sum_0, sum_2, _, _, sum_1, sum_3, _, _] = lanes;
-            for contribution in [sum_0, sum_1, sum_2, sum_3] {
-                hash = hash.wrapping_mul(MULTIPLIER_4).wrapping_add(u64::from(contribution));
-            }
+            // Combine the two halves independently to keep just one dependent multiply per block.
+            // Eight-byte contributions fit in u64. Longer products wrap modulo 2^64.
+            let [a, b, c, d] = lanes;
+            let high = u64::from(a) * MULTIPLIER_4 + u64::from(b);
+            let low = u64::from(c) * MULTIPLIER_4 + u64::from(d);
+            hash = hash
+                .wrapping_mul(MULTIPLIER_16)
+                .wrapping_add(high.wrapping_mul(MULTIPLIER_8))
+                .wrapping_add(low);
         }
 
         checksum_scalar(hash, remainder)
@@ -184,10 +187,25 @@ mod tests {
 
         let lengths = (0..=4096).chain([8191, 8192, 8193, 32_767, 65_535, 65_536]);
         for length in lengths {
-            assert_eq!(
-                checksum(0x1505, &bytes[..length]),
-                checksum_reference(0x1505, &bytes[..length])
-            );
+            let input = bytes.get(..length).expect("prefix fits in test data");
+            assert_eq!(checksum(0x1505, input), checksum_reference(0x1505, input));
+        }
+    }
+
+    #[test]
+    fn checksum_handles_unaligned_blocks_extreme_bytes_and_wrapping_seeds() {
+        let varied: [u8; 96] = std::array::from_fn(|i| (i * 197 + 101) as u8);
+        for bytes in [varied, [0; 96], [u8::MAX; 96]] {
+            for offset in 0..32 {
+                for len in 0..=64 {
+                    let input = bytes.get(offset..offset + len).expect("range fits in test data");
+                    for seed in [0, u64::MAX] {
+                        let expected = checksum_reference(seed, input);
+                        assert_eq!(checksum(seed, input), expected);
+                        assert_eq!(checksum_scalar(seed, input), expected);
+                    }
+                }
+            }
         }
     }
 
@@ -201,10 +219,8 @@ mod tests {
 
         let lengths = (0..=4096).chain([8191, 8192, 8193, 32_767, 65_535, 65_536]);
         for length in lengths {
-            assert_eq!(
-                checksum_scalar(0x1505, &bytes[..length]),
-                checksum_reference(0x1505, &bytes[..length])
-            );
+            let input = bytes.get(..length).expect("prefix fits in test data");
+            assert_eq!(checksum_scalar(0x1505, input), checksum_reference(0x1505, input));
         }
     }
 }
