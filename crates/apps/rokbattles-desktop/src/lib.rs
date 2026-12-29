@@ -114,40 +114,26 @@ fn dir_identity_key(path: &str) -> String {
 }
 
 fn dedupe_dirs_preserving_representation(dirs: Vec<String>) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut unique = Vec::new();
-
-    for dir in dirs {
-        let trimmed = dir.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let key = dir_identity_key(trimmed);
-        if seen.insert(key) {
-            unique.push(trimmed.to_string());
-        }
-    }
-
-    unique
+    unique_dirs(dirs, &mut BTreeSet::new())
 }
 
+/// Keep the first spelling of each directory and reuse the resolved keys for edits.
+fn unique_dirs(dirs: Vec<String>, seen: &mut BTreeSet<String>) -> Vec<String> {
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let trimmed = dir.trim();
+            if trimmed.is_empty() || !seen.insert(dir_identity_key(trimmed)) {
+                return None;
+            }
+
+            Some(trimmed.to_string())
+        })
+        .collect()
+}
+
+/// All callers have already resolved aliases. Formatting needs no filesystem access.
 fn dirs_for_ui(dirs: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-
-    for dir in dirs {
-        let display = normalize_dir_for_display(dir);
-        if display.is_empty() {
-            continue;
-        }
-
-        let key = dir_identity_key(&display);
-        if seen.insert(key) {
-            normalized.push(display);
-        }
-    }
-
+    let mut normalized: Vec<_> = dirs.iter().map(|dir| normalize_dir_for_display(dir)).collect();
     normalized.sort();
     normalized
 }
@@ -199,8 +185,10 @@ async fn remove_dir(app: AppHandle, path: String) -> Result<Vec<String>, String>
                 let target_key = dir_identity_key(&path);
 
                 app_config::update_dirs(&app, |dirs| {
-                    *dirs = dedupe_dirs_preserving_representation(std::mem::take(dirs));
-                    dirs.retain(|dir| dir_identity_key(dir) != target_key);
+                    *dirs = unique_dirs(
+                        std::mem::take(dirs),
+                        &mut BTreeSet::from([target_key.clone()]),
+                    );
                     dirs.sort();
 
                     dirs_for_ui(dirs)
@@ -211,8 +199,8 @@ async fn remove_dir(app: AppHandle, path: String) -> Result<Vec<String>, String>
 }
 
 fn merge_directories(dirs: &mut Vec<String>, paths: &[String]) -> (Vec<String>, Vec<String>) {
-    *dirs = dedupe_dirs_preserving_representation(std::mem::take(dirs));
-    let mut known_keys: BTreeSet<String> = dirs.iter().map(|dir| dir_identity_key(dir)).collect();
+    let mut known_keys = BTreeSet::new();
+    *dirs = unique_dirs(std::mem::take(dirs), &mut known_keys);
     let mut added = Vec::new();
     let mut already_watched = Vec::new();
 
@@ -639,8 +627,11 @@ mod directory_tests {
             merge_directories(&mut saved, std::slice::from_ref(&discovered));
 
         assert!(added.is_empty());
-        assert_eq!(already_watched, vec![discovered]);
+        assert_eq!(already_watched, vec![discovered.clone()]);
         assert_eq!(saved, vec![manual.clone()]);
         assert_eq!(dirs_for_ui(&saved), vec![manual]);
+
+        let mut excluded = BTreeSet::from([dir_identity_key(&discovered)]);
+        assert!(unique_dirs(saved, &mut excluded).is_empty(), "remove by alias");
     }
 }
