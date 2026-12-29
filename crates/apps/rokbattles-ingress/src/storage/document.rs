@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_v2_document_shape() {
+    fn builds_legacy_document_shape() {
         let now = DateTime::now();
         let mail = MailMetadata {
             id: "12345".to_string(),

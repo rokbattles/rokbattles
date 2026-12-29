@@ -12,10 +12,7 @@ use serde_json::Value;
 use self::metadata::{extract_mail_id, extract_mail_type, extract_metadata};
 use crate::{
     error::ApiError,
-    storage::{
-        Storage,
-        document::{self, DocumentInput},
-    },
+    storage::{Storage, document::DocumentInput},
 };
 
 const STATUS_PENDING: &str = "pending";
@@ -78,7 +75,7 @@ pub(crate) async fn store(
     user_agent: &str,
 ) -> Result<StoreOutcome, ApiError> {
     if storage
-        .compressed_raw_exists(mail_id)
+        .should_skip(mail_id)
         .await
         .map_err(|error| ApiError::database("mail existence check", error))?
     {
@@ -86,18 +83,18 @@ pub(crate) async fn store(
     }
 
     let mail = extract_metadata(decoded)?;
-    let doc = document::build(DocumentInput {
-        original_bytes: buffer,
-        user_agent,
-        mail: &mail,
-        status: insert_status_for_mail_type(mail_type),
-        now: DateTime::now(),
-    })?;
-
     let inserted = storage
-        .insert_compressed_raw(mail_id, doc)
-        .await
-        .map_err(|error| ApiError::database("mail insert", error))?;
+        .insert(
+            decoded,
+            DocumentInput {
+                original_bytes: buffer,
+                user_agent,
+                mail: &mail,
+                status: insert_status_for_mail_type(mail_type),
+                now: DateTime::now(),
+            },
+        )
+        .await?;
 
     Ok(if inserted { StoreOutcome::Stored } else { StoreOutcome::Skipped })
 }
@@ -108,9 +105,14 @@ fn insert_status_for_mail_type(mail_type: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use mongodb::{
+        Client, Collection, Database,
+        bson::{self, Document, doc, oid::ObjectId},
+    };
     use serde_json::json;
 
     use super::*;
+    use crate::storage::document;
 
     async fn unavailable_storage() -> Storage {
         let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1")
@@ -224,5 +226,129 @@ mod tests {
             .expect("build raw mail document");
             assert_eq!(doc.get_str("status").expect("status"), expected_status);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn concurrent_uploads_and_retries_preserve_the_first_mail() {
+        let uri = std::env::var("MONGODB_TEST_URI").expect("set MONGODB_TEST_URI");
+        let client = Client::with_uri_str(uri).await.expect("connect");
+        let db = client.database(&format!("ingress_test_{}", ObjectId::new()));
+        // Clean up even if an assertion fails.
+        let result = tokio::spawn(check_uploads(db.clone())).await;
+        db.drop().await.expect("remove test database");
+        result.expect("check uploads");
+    }
+
+    async fn only_document(collection: &Collection<Document>) -> Document {
+        assert_eq!(
+            collection.count_documents(doc! {}).await.expect("count"),
+            1,
+            "{}",
+            collection.name()
+        );
+        collection.find_one(doc! {}).await.expect("query").expect("stored document")
+    }
+
+    async fn check_uploads(db: Database) {
+        let storage = Storage::new(db.clone());
+        storage.ensure_indexes().await.expect("initial setup");
+        storage.ensure_indexes().await.expect("restart");
+        let names = db.list_collection_names().await.expect("collections");
+        let v2: Vec<_> = names.iter().filter(|name| name.starts_with("v2_mail_")).collect();
+        assert_eq!(v2.len(), 12);
+        for name in v2 {
+            let stats = db.run_command(doc! { "collStats": name }).await.expect("collection stats");
+            let engine = stats.get_document("wiredTiger").expect("WiredTiger");
+            assert!(
+                engine.get_str("creationString").unwrap().contains("block_compressor=zstd"),
+                "{name}"
+            );
+        }
+
+        let legacy = db.collection("g_rok_mails");
+        let raw = db.collection("v2_mail_System");
+        let metadata = db.collection("v2_mail_metadata");
+        let agent = "ROKBattles/1.0 (Relay)";
+        let mail = json!({
+            "type": "System", "id": "41", "time": 1772127772844751_i64, "receiver": "player_1",
+            "body": {"subType": 29, "subParam": 11, "rewards": [1, 2, 3]}
+        });
+        let bytes = rokbattles_mail_codec::encode(&mail).expect("encode");
+        // A pre-rollout insert belongs to the migration, even on a duplicate-key
+        // race where the original existence check missed it.
+        let historical_mail = extract_metadata(&mail).expect("metadata");
+        let input = DocumentInput {
+            original_bytes: &bytes,
+            user_agent: agent,
+            mail: &historical_mail,
+            status: STATUS_PENDING,
+            now: DateTime::now(),
+        };
+        let mut historical = document::build(input).expect("legacy document");
+        historical.insert("_id", ObjectId::new());
+        legacy.insert_one(&historical).await.expect("pre-rollout insert");
+        assert!(storage.should_skip("41").await.expect("historical lookup"));
+        let outcome = store_reconstructed(&storage, &bytes, "41", agent).await.expect("re-upload");
+        assert!(matches!(outcome, StoreOutcome::Skipped));
+        assert!(!storage.insert(&mail, input).await.expect("duplicate-key race"));
+        assert_eq!(only_document(&legacy).await, historical);
+        assert_eq!(raw.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(metadata.count_documents(doc! {}).await.unwrap(), 0);
+        legacy.delete_one(doc! {}).await.expect("remove historical fixture");
+
+        let upload = || store_reconstructed(&storage, &bytes, "41", agent);
+        let (first, second) = tokio::join!(upload(), upload());
+        let mut outcomes = [first.expect("first").label(), second.expect("second").label()];
+        outcomes.sort_unstable();
+        assert_eq!(outcomes, ["skipped", "stored"]);
+
+        let original = only_document(&legacy).await;
+        assert_eq!(original.get_str("status").expect("status"), "pending");
+        let source = original.get_document("mail").expect("legacy mail");
+        let compressed = source.get_binary_generic("binary").expect("binary");
+        assert_eq!(zstd::decode_all(compressed.as_slice()).expect("decompress"), bytes);
+        let expected = doc! {
+            "id": "41", "time": 1772127772844751_i64, "receiver": "player_1",
+            "uploadedAt": original.get_datetime("createdAt").expect("upload time"),
+            "userAgent": agent,
+        };
+
+        let check_v2 = async || {
+            let mut decoded = only_document(&raw).await;
+            assert_eq!(decoded.get("_id"), original.get("_id"));
+            decoded.remove("_id");
+            assert_eq!(bson::from_document::<Value>(decoded).expect("raw JSON"), mail);
+            let mut info = only_document(&metadata).await;
+            assert_eq!(info.get("_id"), original.get("_id"));
+            info.remove("_id");
+            assert_eq!(info, expected);
+        };
+        check_v2().await;
+
+        let mut changed = mail.clone();
+        changed["type"] = json!("Battle");
+        changed["receiver"] = json!("player_2");
+        let replacement = rokbattles_mail_codec::encode(&changed).expect("encode replacement");
+
+        let before = only_document(&raw).await;
+        let outcome = store_reconstructed(&storage, &replacement, "41", "ROKBattles/3.0 (Relay)")
+            .await
+            .expect("duplicate");
+        assert!(matches!(outcome, StoreOutcome::Skipped));
+        assert_eq!(only_document(&raw).await, before);
+        assert_eq!(only_document(&legacy).await, original);
+        check_v2().await;
+
+        // Once the legacy insert succeeds, only migration fills missing v2 rows.
+        metadata.delete_one(doc! {}).await.expect("remove metadata");
+        assert!(matches!(upload().await.unwrap(), StoreOutcome::Skipped));
+        assert_eq!(metadata.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(only_document(&raw).await, before);
+        raw.delete_one(doc! {}).await.expect("remove raw mail");
+        assert!(matches!(upload().await.unwrap(), StoreOutcome::Skipped));
+        assert_eq!(raw.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(metadata.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(only_document(&legacy).await, original);
     }
 }
