@@ -22,7 +22,7 @@ pub(crate) fn setup(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let shell = app.get_webview(tray::MAIN_WINDOW_LABEL).ok_or("Launcher is unavailable")?;
-        linux::attach(&shell, true)?;
+        linux::attach_resize_handler(&shell)?;
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -158,20 +158,7 @@ fn create_view(window: &Window, view: View) -> Result<Webview, String> {
     .disable_drag_drop_handler()
     .background_color(tauri::utils::config::Color(9, 9, 11, 255));
 
-    let webview = window
-        .add_child(builder, bounds.position, bounds.size)
-        .map_err(|error| error.to_string())?;
-
-    #[cfg(target_os = "linux")]
-    if let Err(error) = linux::attach(&webview, false) {
-        if let Err(close_error) = webview.close() {
-            eprintln!("[rokbattles] failed to clean up webview: {close_error}");
-        }
-
-        return Err(error);
-    }
-
-    Ok(webview)
+    window.add_child(builder, bounds.position, bounds.size).map_err(|error| error.to_string())
 }
 
 /// Async because WebView2 creation can deadlock inside a synchronous IPC handler.
@@ -195,7 +182,6 @@ pub(crate) async fn select_view(
         None => create_view(&window, view)?,
     };
 
-    #[cfg(not(target_os = "linux"))]
     destination
         .set_bounds(window_bounds(&window).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
@@ -248,7 +234,6 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
 
     match event {
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            #[cfg(not(target_os = "linux"))]
             if let Ok(bounds) = window_bounds(window) {
                 for label in [View::Desktop.label(), View::App.label()] {
                     if let Some(webview) = window.app_handle().get_webview(label)
