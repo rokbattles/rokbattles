@@ -1,7 +1,11 @@
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Bson, DateTime, Document, doc};
 use rokbattles_api::db::exclude_test_client_filter;
 
-use super::{confidence::confidence_pipeline, model::PairingKey};
+use super::{
+    activity::{DAY_US, WEEK_DAYS, WINDOW_DAYS, gaussian_weights},
+    confidence::confidence_pipeline,
+    model::PairingKey,
+};
 use crate::{
     combat_lab_pipeline::{conditional_entry, normalize_timestamp_expr},
     combat_lab_season::CombatLabSeason,
@@ -15,10 +19,12 @@ pub(super) fn build_drastc_pipeline(
     supported_pairings: &[PairingKey],
     cutoff_mail_time: i64,
     season: CombatLabSeason,
+    activity_end: Option<DateTime>,
 ) -> Vec<Document> {
-    let mut pipeline = build_pairing_entries_pipeline(commander_ids, cutoff_mail_time, season);
+    let mut pipeline =
+        build_pairing_entries_pipeline(commander_ids, cutoff_mail_time, season, activity_end);
     let scores = vec![
-        raw_totals_group_stage(),
+        raw_totals_group_stage(activity_end.is_some()),
         reference_eligibility_stage(),
         reference_metric_stage(),
         reference_window_stage(),
@@ -41,12 +47,21 @@ fn build_pairing_entries_pipeline(
     commander_ids: &[i64],
     cutoff_mail_time: i64,
     season: CombatLabSeason,
+    activity_end: Option<DateTime>,
 ) -> Vec<Document> {
     let sender_condition = distinct_commanders("$sender.commanders");
     let opponent_condition = distinct_commanders("$opponents.commanders");
+    let entry = |primary, secondary, player, own, enemy| {
+        let mut entry = perspective_entry(primary, secondary, player, own, enemy);
+        if activity_end.is_some() {
+            entry.insert("mail_time", "$metadata.mail_time");
+            entry.insert("age", "$_age");
+        }
+        entry
+    };
     let sender_entry = conditional_entry(
         doc! { "$and": [{ "$not": ["$_swarming"] }, sender_condition] },
-        perspective_entry(
+        entry(
             "$sender.commanders.primary.id",
             "$sender.commanders.secondary.id",
             "$sender.player_id",
@@ -56,7 +71,7 @@ fn build_pairing_entries_pipeline(
     );
     let opponent_entry = conditional_entry(
         opponent_condition,
-        perspective_entry(
+        entry(
             "$opponents.commanders.primary.id",
             "$opponents.commanders.secondary.id",
             "$opponents.player_id",
@@ -76,6 +91,23 @@ fn build_pairing_entries_pipeline(
         "$expr": { "$not": [rally_or_garrison_expr("$sender")] },
     });
 
+    let mut derived = doc! {
+        "_duration": { "$let": {
+            "vars": { "ms": battle_duration_expr() },
+            "in": { "$cond": [{ "$gt": ["$$ms", 0] }, { "$divide": ["$$ms", 1000.0] }, 1.0] },
+        } }
+    };
+    if let Some(end) = activity_end {
+        // Age zero covers the last complete UTC day. Subtract one microsecond
+        // so mail exactly at midnight belongs to the day starting there.
+        derived.insert(
+            "_age",
+            doc! { "$floor": { "$divide": [
+                { "$subtract": [end.timestamp_millis() * 1_000 - 1, "$metadata.mail_time"] },
+                DAY_US,
+            ] } },
+        );
+    }
     vec![
         doc! { "$match": initial_match },
         // A rally or garrison anywhere in the original report makes the sender a
@@ -87,12 +119,7 @@ fn build_pairing_entries_pipeline(
             "opponents.player_id": { "$gt": 0_i64 },
             "$expr": { "$not": [rally_or_garrison_expr("$opponents")] },
         } },
-        doc! { "$set": {
-            "_duration": { "$let": {
-                "vars": { "ms": battle_duration_expr() },
-                "in": { "$cond": [{ "$gt": ["$$ms", 0] }, { "$divide": ["$$ms", 1000.0] }, 1.0] },
-            } }
-        } },
+        doc! { "$set": derived },
         doc! {
             "$project": {
                 "entries": {
@@ -146,29 +173,55 @@ fn opponent_rally_or_garrison_expr() -> Document {
     }
 }
 
-fn raw_totals_group_stage() -> Document {
-    doc! {
-        "$group": {
-            "_id": {
-                "primary_commander_id": "$primary_commander_id",
-                "secondary_commander_id": "$secondary_commander_id",
-            },
-            "total_battles": { "$sum": 1 },
-            "kill_points_gained": { "$sum": "$kill_points_gained" },
-            "kill_points_lost": { "$sum": "$kill_points_lost" },
-            "severely_wounded_inflicted": { "$sum": "$severely_wounded_inflicted" },
-            "severely_wounded_taken": { "$sum": "$severely_wounded_taken" },
-            "healing_total": { "$sum": "$healing_total" },
-            "opponent_dead": { "$sum": "$opponent_dead" },
-            "opponent_slightly_wounded": { "$sum": "$opponent_slightly_wounded" },
-            "sender_dead": { "$sum": "$sender_dead" },
-            "sender_slightly_wounded": { "$sum": "$sender_slightly_wounded" },
-            "normalized_duration_seconds_total": { "$sum": "$normalized_duration_seconds" },
-            "decisive_battles": { "$sum": "$decisive_battle" },
-            "wins": { "$sum": "$win" },
-            "positive_trades": { "$sum": "$positive_trade" },
+fn raw_totals_group_stage(include_activity: bool) -> Document {
+    let mut group = doc! {
+        "_id": {
+            "primary_commander_id": "$primary_commander_id",
+            "secondary_commander_id": "$secondary_commander_id",
+        },
+        "total_battles": { "$sum": 1 },
+        "kill_points_gained": { "$sum": "$kill_points_gained" },
+        "kill_points_lost": { "$sum": "$kill_points_lost" },
+        "severely_wounded_inflicted": { "$sum": "$severely_wounded_inflicted" },
+        "severely_wounded_taken": { "$sum": "$severely_wounded_taken" },
+        "healing_total": { "$sum": "$healing_total" },
+        "opponent_dead": { "$sum": "$opponent_dead" },
+        "opponent_slightly_wounded": { "$sum": "$opponent_slightly_wounded" },
+        "sender_dead": { "$sum": "$sender_dead" },
+        "sender_slightly_wounded": { "$sum": "$sender_slightly_wounded" },
+        "normalized_duration_seconds_total": { "$sum": "$normalized_duration_seconds" },
+        "decisive_battles": { "$sum": "$decisive_battle" },
+        "wins": { "$sum": "$win" },
+        "positive_trades": { "$sum": "$positive_trade" },
+    };
+    if include_activity {
+        // Keep the existing one-row-per-pair facet bound. Only the weekly scan
+        // needs these counters, and no exponentiation runs per observation.
+        group.insert("first_mail_time", doc! { "$min": "$mail_time" });
+        for (prefix, offset) in [("", 0), ("last_week_", WEEK_DAYS)] {
+            let in_window = |start| {
+                doc! { "$and": [
+                    { "$gte": ["$age", start] },
+                    { "$lt": ["$age", start + WINDOW_DAYS] },
+                ] }
+            };
+            group.insert(
+                format!("{prefix}weighted"),
+                doc! { "$sum": { "$cond": [
+                    in_window(offset),
+                    { "$arrayElemAt": [gaussian_weights(), { "$subtract": ["$age", offset] }] },
+                    0.0,
+                ] } },
+            );
+            group.insert(
+                format!("{prefix}prior"),
+                doc! { "$sum": { "$cond": [
+                    in_window(offset + WINDOW_DAYS), 1_i64, 0_i64,
+                ] } },
+            );
         }
     }
+    doc! { "$group": group }
 }
 
 fn reference_eligibility_stage() -> Document {
@@ -315,6 +368,11 @@ fn drastc_output_project_stage() -> Document {
             "primary_commander_id": "$_id.primary_commander_id",
             "secondary_commander_id": "$_id.secondary_commander_id",
             "observed": raw_totals_aggregate_document(),
+            "first_mail_time": 1,
+            "weighted": 1,
+            "prior": 1,
+            "last_week_weighted": 1,
+            "last_week_prior": 1,
             "reference_ranges": {
                 "samples": "$_reference_samples",
                 "damage": "$_reference_damage_percentiles",
@@ -482,7 +540,7 @@ mod tests {
     fn build_drastc_pipeline_starts_with_indexable_kvk_filter() {
         let cutoff_mail_time = 1_755_000_000_000_000_i64;
         let pipeline =
-            build_drastc_pipeline(&[509, 6], &[], cutoff_mail_time, CombatLabSeason::Soc);
+            build_drastc_pipeline(&[509, 6], &[], cutoff_mail_time, CombatLabSeason::Soc, None);
         let matcher = pipeline
             .first()
             .and_then(|stage| stage.get_document("$match").ok())
@@ -509,7 +567,7 @@ mod tests {
 
     #[test]
     fn open_field_entries_feed_both_scores_and_governor_counts() {
-        let pipeline = build_drastc_pipeline(&[509, 6], &[], 100, CombatLabSeason::Soc);
+        let pipeline = build_drastc_pipeline(&[509, 6], &[], 100, CombatLabSeason::Soc, None);
         let facet = pipeline.iter().find_map(|s| s.get_document("$facet").ok()).expect("facet");
         let scores = facet.get_array("scores").expect("score stages");
         let confidence = facet.get_array("confidence").expect("confidence stages");
@@ -568,7 +626,7 @@ mod tests {
 
     #[test]
     fn presoc_aggregation_filters_sender_season_before_extracting_pairings() {
-        let pipeline = build_drastc_pipeline(&[3, 6], &[], 100, CombatLabSeason::PreSoc);
+        let pipeline = build_drastc_pipeline(&[3, 6], &[], 100, CombatLabSeason::PreSoc, None);
         assert_eq!(
             pipeline[0],
             doc! {
@@ -591,7 +649,7 @@ mod tests {
         use crate::commander_catalog::{combat_lab_commander_ids, eligible_battle_match};
         for season in [CombatLabSeason::Soc, CombatLabSeason::PreSoc] {
             let ids = combat_lab_commander_ids(season).expect("eligible commanders");
-            let pipeline = build_drastc_pipeline(&ids, &[], 100, season);
+            let pipeline = build_drastc_pipeline(&ids, &[], 100, season, None);
             let unwind = pipeline
                 .iter()
                 .position(|stage| stage.get_str("$unwind") == Ok("$opponents"))

@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
 use rokbattles_drastc::{BattleRecord, DrastcConfidence, DrastcReferenceRanges, ReferenceRange};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+use super::activity::WeeklyActivity;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) struct PairingKey {
     pub(super) primary_commander_id: i64,
     pub(super) secondary_commander_id: i64,
@@ -49,6 +52,7 @@ impl PairingRawTotals {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct DrastcAggregation {
+    pub(super) activity: WeeklyActivity,
     pub(super) confidences: BTreeMap<PairingKey, DrastcConfidence>,
     pub(super) observed: BTreeMap<PairingKey, PairingRawTotals>,
     pub(super) reference_ranges: DrastcReferenceRanges,
@@ -57,6 +61,7 @@ pub(super) struct DrastcAggregation {
 impl Default for DrastcAggregation {
     fn default() -> Self {
         Self {
+            activity: WeeklyActivity::default(),
             confidences: BTreeMap::new(),
             observed: BTreeMap::new(),
             reference_ranges: DrastcReferenceRanges {

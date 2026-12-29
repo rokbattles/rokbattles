@@ -1,12 +1,15 @@
 use futures::StreamExt;
 use mongodb::{
     Collection,
-    bson::{Bson, Document},
+    bson::{Bson, DateTime, Document, doc},
+    options::Hint,
 };
+use rokbattles_api::db::exclude_test_client_filter;
 use rokbattles_bson::{bson_to_f64, bson_to_i64};
 use rokbattles_drastc::{DrastcConfidence, DrastcReferenceRanges, ReferenceRange};
 
 use super::{
+    activity::{PairingActivity, Usage, WeeklyActivity},
     model::{DrastcAggregation, PairingKey, PairingRawTotals},
     pipeline::build_drastc_pipeline,
 };
@@ -18,6 +21,7 @@ pub(super) async fn read_drastc_aggregation(
     supported_pairings: &[PairingKey],
     cutoff_mail_time: i64,
     season: CombatLabSeason,
+    activity_end: Option<DateTime>,
 ) -> Result<DrastcAggregation, JobsError> {
     let mut cursor = source
         .aggregate(build_drastc_pipeline(
@@ -25,6 +29,7 @@ pub(super) async fn read_drastc_aggregation(
             supported_pairings,
             cutoff_mail_time,
             season,
+            activity_end,
         ))
         .allow_disk_use(true)
         .hint(season.source_hint())
@@ -33,7 +38,65 @@ pub(super) async fn read_drastc_aggregation(
     while let Some(next) = cursor.next().await {
         merge_result(&mut aggregation, &next?);
     }
+    if let Some(end) = activity_end {
+        if aggregation.activity.pairings.len() != aggregation.observed.len() {
+            return Err(JobsError::InvalidDrastcData("incomplete weekly activity".into()));
+        }
+        check_earlier_appearances(source, end, &mut aggregation.activity).await?;
+    }
     Ok(aggregation)
+}
+
+/// The annual scan proves most commanders are already established. For apparent
+/// debuts, check the existing commander/time indexes across all PvP reports so a
+/// long absence or a change of season cannot restart the grace period.
+async fn check_earlier_appearances(
+    source: &Collection<Document>,
+    end: DateTime,
+    activity: &mut WeeklyActivity,
+) -> Result<(), JobsError> {
+    let mature = WeeklyActivity::mature_by_both_checks(end);
+    for (&id, first) in &mut activity.first_seen {
+        for slot in [
+            "sender.commanders.primary.id",
+            "sender.commanders.secondary.id",
+            "opponents.commanders.primary.id",
+            "opponents.commanders.secondary.id",
+        ] {
+            if *first <= mature {
+                break;
+            }
+            let mut filter = exclude_test_client_filter();
+            filter.extend(doc! {
+                "opponents.player_id": { "$gt": 0_i64 },
+                "metadata.mail_time": { "$gt": 0_i64, "$lt": *first },
+            });
+            let mut index = doc! { slot: 1, "metadata.mail_time": -1 };
+            if let Some(field) = slot.strip_prefix("opponents.") {
+                filter.insert(
+                    "opponents",
+                    doc! { "$elemMatch": {
+                        field: id, "player_id": { "$gt": 0_i64 },
+                    } },
+                );
+                index.extend(doc! { "metadata.kvk": 1, "sender.server_season": 1 });
+            } else {
+                filter.insert(slot, id);
+            }
+            if let Some(report) = source
+                .find_one(filter)
+                .hint(Hint::Keys(index))
+                .sort(doc! { "metadata.mail_time": 1 })
+                .projection(doc! { "_id": 0, "metadata.mail_time": 1 })
+                .await?
+                && let Ok(metadata) = report.get_document("metadata")
+                && let Some(time) = direct_i64(metadata, "mail_time")
+            {
+                *first = time;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn merge_result(aggregation: &mut DrastcAggregation, document: &Document) {
@@ -49,6 +112,9 @@ fn merge_result(aggregation: &mut DrastcAggregation, document: &Document) {
 
     if let Ok(observed) = document.get_document("observed") {
         aggregation.observed.insert(key, map_raw_totals(observed));
+        if let Some(activity) = map_activity(document) {
+            aggregation.activity.insert(key, activity);
+        }
     } else if let (Some(battles), Some(governors), Some(squares)) = (
         direct_i64(document, "total_battles"),
         direct_i64(document, "unique_governors"),
@@ -68,6 +134,20 @@ fn merge_result(aggregation: &mut DrastcAggregation, document: &Document) {
     {
         aggregation.reference_ranges = ranges;
     }
+}
+
+fn map_activity(document: &Document) -> Option<PairingActivity> {
+    Some(PairingActivity {
+        first_mail_time: direct_i64(document, "first_mail_time")?,
+        current: Usage {
+            weighted: direct_f64(document, "weighted")?,
+            prior: direct_i64(document, "prior")?,
+        },
+        last_week: Usage {
+            weighted: direct_f64(document, "last_week_weighted")?,
+            prior: direct_i64(document, "last_week_prior")?,
+        },
+    })
 }
 
 fn map_raw_totals(document: &Document) -> PairingRawTotals {
@@ -133,9 +213,42 @@ fn direct_f64(document: &Document, key: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use mongodb::bson::doc;
-
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
+    async fn weekly_counters_use_complete_days_and_the_same_open_field_observations() {
+        use crate::{
+            combat_lab_pipeline::{TEST_MAIL_MS, aggregate_test_battles},
+            precompute_drastc::MILLIS_PER_DAY,
+        };
+
+        let key = PairingKey { primary_commander_id: 6, secondary_commander_id: 3 };
+        let usage = |age: i64| Usage {
+            weighted: if (0..90).contains(&age) {
+                2.0 * (-(age as f64 / 30.0).powi(2)).exp2()
+            } else {
+                0.0
+            },
+            prior: if (90..180).contains(&age) { 2 } else { 0 },
+        };
+        for age in [-1, 0, 6, 7, 30, 89, 90, 96, 97, 179, 180, 186, 187] {
+            let end = DateTime::from_millis(TEST_MAIL_MS + (age + 1) * MILLIS_PER_DAY);
+            let pipeline =
+                build_drastc_pipeline(&[3, 6], &[key], 0, CombatLabSeason::Soc, Some(end));
+            let mut result = DrastcAggregation::default();
+            for row in aggregate_test_battles(pipeline).await {
+                merge_result(&mut result, &row);
+            }
+            assert_eq!(result.activity.pairings.len(), 2);
+            let pair = result.activity.pairings.get(&key).expect("opponent activity");
+            assert_eq!(pair.first_mail_time, TEST_MAIL_MS * 1_000);
+            assert_eq!(pair.current, usage(age), "age {age}");
+            assert_eq!(pair.last_week, usage(age - 7), "age {age}");
+            assert_eq!(result.observed[&key].total_battles, 2);
+            assert_eq!(result.confidences[&key].effective_governors, 1.0);
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires a local MongoDB 9.0+ database in MONGODB_URI"]
@@ -143,7 +256,7 @@ mod tests {
         let sender = PairingKey { primary_commander_id: 3, secondary_commander_id: 6 };
         let opponent = PairingKey { primary_commander_id: 6, secondary_commander_id: 3 };
         for season in [CombatLabSeason::Soc, CombatLabSeason::PreSoc] {
-            let pipeline = build_drastc_pipeline(&[3, 6], &[opponent], 0, season);
+            let pipeline = build_drastc_pipeline(&[3, 6], &[opponent], 0, season, None);
             let mut result = DrastcAggregation::default();
             for row in crate::combat_lab_pipeline::aggregate_test_battles(pipeline).await {
                 merge_result(&mut result, &row);

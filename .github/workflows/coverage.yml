@@ -22,6 +22,16 @@ jobs:
     name: Rust Workspace Coverage
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      mongo:
+        image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
+        ports:
+          - 27017/tcp
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,8 +57,15 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Generate workspace coverage
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - name: Collect workspace coverage
+        run: cargo llvm-cov --workspace --no-report
+
+      - name: Include Combat Lab database tests and export workspace coverage
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports['27017'] }}/rokbattles_test
+        run: |
+          cargo llvm-cov --workspace --lib --no-clean --lcov --output-path lcov.info -- \
+            --ignored precompute_drastc:: precompute_cmdr_pairings_v2::
 
       - name: Upload the raw coverage report
         if: >-
