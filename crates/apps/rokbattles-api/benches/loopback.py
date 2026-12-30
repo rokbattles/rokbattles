@@ -127,7 +127,6 @@ def run(binary, client, db_port, cases):
         "RUST_LOG": "warn",
         "OIDC_ISSUER": "",
         "KDMT_TOKEN": "",
-        "PK_TOKEN": "",
         "DISCORD_CLIENT_ID": "fixture",
         "DISCORD_CLIENT_SECRET": "fixture",
         "DISCORD_REDIRECT_URI": "http://localhost/callback",

@@ -654,7 +654,6 @@ mod tests {
                 client_secret: "unused".into(),
                 redirect_uri: "https://example.com/callback".into(),
             },
-            None,
         ));
         let cloudflare = build_router(state.clone(), RateLimitMode::Cloudflare);
         let local = build_router(state, RateLimitMode::Local);

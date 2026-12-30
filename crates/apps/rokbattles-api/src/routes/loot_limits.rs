@@ -62,7 +62,6 @@ mod rate_limit_tests {
                 client_secret: "unused".into(),
                 redirect_uri: "https://example.com/callback".into(),
             },
-            None,
         );
 
         build_router(Arc::new(state), mode)

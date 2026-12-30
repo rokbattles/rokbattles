@@ -37,7 +37,6 @@ pub struct AppState {
     pub discord_oauth: DiscordOAuthConfig,
     #[cfg(test)]
     pub(crate) test_discord_identity: Option<crate::db::DiscordUserUpsert>,
-    pub(crate) pk_token: Option<String>,
     pub(crate) kdmt_token: Option<String>,
     pub(crate) oidc: Option<Arc<Oidc>>,
     pub(crate) developer_apps: Option<DeveloperAppsStore>,
@@ -53,7 +52,6 @@ impl AppState {
         reports_store: ReportsStore,
         territory_planner_v2: TerritoryPlannerV2Store,
         discord_oauth: DiscordOAuthConfig,
-        pk_token: Option<String>,
     ) -> Self {
         Self {
             account_operations: AccountOperations::default(),
@@ -65,7 +63,6 @@ impl AppState {
             discord_oauth,
             #[cfg(test)]
             test_discord_identity: None,
-            pk_token,
             kdmt_token: None,
             program_applications: None,
             developer_apps: None,

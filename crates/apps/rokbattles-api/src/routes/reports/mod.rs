@@ -99,7 +99,6 @@ mod tests {
                 client_secret: "unused".into(),
                 redirect_uri: "http://localhost/unused".into(),
             },
-            None,
         );
         build_router(Arc::new(state), RateLimitMode::Local)
     }

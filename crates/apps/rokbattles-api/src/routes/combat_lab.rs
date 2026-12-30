@@ -644,7 +644,6 @@ mod tests {
                 client_secret: String::new(),
                 redirect_uri: String::new(),
             },
-            None,
         ));
 
         // Any database lookup fails immediately without depending on a server timeout.

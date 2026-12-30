@@ -96,7 +96,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         reports_store,
         territory_planner_v2,
         discord_oauth,
-        config.pk_token,
     )
     .with_kdmt_token(config.kdmt_token)
     .with_developer_apps(developer_apps)

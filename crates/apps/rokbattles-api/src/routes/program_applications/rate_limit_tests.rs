@@ -34,7 +34,6 @@ async fn app(mode: RateLimitMode) -> Router {
             client_secret: "unused".into(),
             redirect_uri: "https://example.com/callback".into(),
         },
-        None,
     );
     build_router(Arc::new(state), mode)
 }

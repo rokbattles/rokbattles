@@ -484,7 +484,6 @@ impl Fixture {
                 client_secret: "unused".to_owned(),
                 redirect_uri: format!("{ORIGIN}/proxy/v1/auth/discord/callback"),
             },
-            None,
         )
         .with_oidc(oidc);
         state.test_discord_identity = Some(DiscordUserUpsert {

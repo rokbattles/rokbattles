@@ -19,7 +19,6 @@ mod loot_explorer;
 mod loot_limits;
 mod me;
 mod overlays;
-mod pk;
 mod program_applications;
 mod reports;
 pub(crate) mod territory_planner_v2;
@@ -56,7 +55,6 @@ fn v1_router(rate_limit_mode: RateLimitMode) -> Router<Arc<AppState>> {
             get(overlays::settings).put(overlays::save).delete(overlays::revoke),
         )
         .route("/governor/{governor_id}/overlay/rotate", post(overlays::rotate))
-        .route("/pk/battle-reports", post(pk::battle_reports))
         .nest("/global/loot-explorer", loot_limits::router(rate_limit_mode))
         .merge(reports::router(rate_limit_mode))
 }
