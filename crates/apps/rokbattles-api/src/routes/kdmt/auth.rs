@@ -60,7 +60,7 @@ mod tests {
     fn rejects_missing_wrong_blank_and_duplicate_credentials() {
         for value in [
             None,
-            Some("Bearer pk-secret"),
+            Some("Bearer wrong-secret"),
             Some("Basic kdmt-secret"),
             Some("Bearer "),
             Some("Bearer  kdmt-secret"),

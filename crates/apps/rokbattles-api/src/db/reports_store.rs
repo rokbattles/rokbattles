@@ -190,9 +190,6 @@ impl ReportsStore {
                 .keys(doc! { "sender.player_id": 1, "sender.tracking_key": 1, "metadata.gs_id": 1, "metadata.mail_time": -1 })
                 .build(),
             IndexModel::builder()
-                .keys(doc! { "metadata.gs_id": 1, "metadata.mail_time": 1, "_id": 1 })
-                .build(),
-            IndexModel::builder()
                 .keys(doc! { "metadata.mail_time": -1 })
                 .build(),
             // Ark history and NPC reward queries also need the unfiltered receiver timeline.

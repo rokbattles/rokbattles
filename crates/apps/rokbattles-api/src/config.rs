@@ -13,7 +13,6 @@ pub struct Config {
     pub discord_client_id: String,
     pub discord_client_secret: String,
     pub discord_redirect_uri: String,
-    pub pk_token: Option<String>,
     pub kdmt_token: Option<String>,
     pub turnstile_secret_key: Option<String>,
     pub turnstile_hostnames: Vec<String>,
@@ -56,7 +55,6 @@ impl Config {
         let rate_limit_mode = required(&lookup, "RATE_LIMIT_MODE")?.parse().map_err(|_error| {
             ConfigError::Invalid { key: "RATE_LIMIT_MODE", expected: "local or cloudflare" }
         })?;
-        let pk_token = lookup("PK_TOKEN").filter(|value| !value.trim().is_empty());
         let kdmt_token = lookup("KDMT_TOKEN").filter(|value| !value.trim().is_empty());
         let turnstile_secret_key =
             lookup("TURNSTILE_SECRET_KEY").filter(|value| !value.trim().is_empty());
@@ -75,7 +73,6 @@ impl Config {
             discord_client_id,
             discord_client_secret,
             discord_redirect_uri,
-            pk_token,
             kdmt_token,
             turnstile_secret_key,
             turnstile_hostnames,
@@ -116,7 +113,6 @@ mod tests {
         assert_eq!(cfg.discord_client_id, "discord-client-id");
         assert_eq!(cfg.discord_client_secret, "discord-client-secret");
         assert_eq!(cfg.discord_redirect_uri, "https://example.com/proxy/v1/auth/discord/callback");
-        assert_eq!(cfg.pk_token, None);
         assert_eq!(cfg.kdmt_token, None);
         assert_eq!(cfg.turnstile_secret_key, None);
         assert!(cfg.turnstile_hostnames.is_empty());
@@ -131,7 +127,6 @@ mod tests {
             ("DISCORD_CLIENT_SECRET", "synthetic-discord-secret"),
             ("DISCORD_REDIRECT_URI", "https://example.test/callback?code=synthetic-code"),
             ("RATE_LIMIT_MODE", "cloudflare"),
-            ("PK_TOKEN", "synthetic-pk-token"),
             ("KDMT_TOKEN", "synthetic-kdmt-token"),
             ("TURNSTILE_SECRET_KEY", "synthetic-turnstile-secret"),
             ("TURNSTILE_HOSTNAMES", "first.example.test, second.example.test"),
@@ -144,26 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_pk_token_and_disables_access_for_blank_values() {
-        for (token, expected) in
-            [("partner-secret", Some("partner-secret")), ("", None), ("  ", None)]
-        {
-            let cfg = Config::from_lookup(lookup(FxHashMap::from_iter([
-                ("RATE_LIMIT_MODE", "local"),
-                ("MONGODB_URI", "mongodb://localhost:27017/rokbattles"),
-                ("DISCORD_CLIENT_ID", "client"),
-                ("DISCORD_CLIENT_SECRET", "secret"),
-                ("DISCORD_REDIRECT_URI", "https://example.com/callback"),
-                ("PK_TOKEN", token),
-            ])))
-            .expect("config");
-
-            assert_eq!(cfg.pk_token.as_deref(), expected);
-        }
-    }
-
-    #[test]
-    fn loads_kdmt_independently_and_disables_blank_values() {
+    fn loads_kdmt_token_and_disables_blank_values() {
         for (token, expected) in [("kdmt-secret", Some("kdmt-secret")), ("", None), ("  ", None)] {
             let cfg = Config::from_lookup(lookup(FxHashMap::from_iter([
                 ("RATE_LIMIT_MODE", "local"),
@@ -171,12 +147,10 @@ mod tests {
                 ("DISCORD_CLIENT_ID", "client"),
                 ("DISCORD_CLIENT_SECRET", "secret"),
                 ("DISCORD_REDIRECT_URI", "https://example.com/callback"),
-                ("PK_TOKEN", "pk-secret"),
                 ("KDMT_TOKEN", token),
             ])))
             .expect("config");
             assert_eq!(cfg.kdmt_token.as_deref(), expected);
-            assert_eq!(cfg.pk_token.as_deref(), Some("pk-secret"));
         }
     }
 

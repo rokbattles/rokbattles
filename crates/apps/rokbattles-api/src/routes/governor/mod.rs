@@ -92,7 +92,6 @@ mod tests {
                 client_secret: "unused".into(),
                 redirect_uri: "https://example.com/callback".into(),
             },
-            None,
         );
         build_router(Arc::new(state), mode)
     }
@@ -197,10 +196,9 @@ mod tests {
         assert!(writes.iter().any(|response| response.status() == StatusCode::TOO_MANY_REQUESTS));
 
         assert_eq!(request(&app, Method::GET, "/health", None).await.status(), StatusCode::OK);
-        for (method, path) in
-            [(Method::GET, "/v1/kdmt/battle-reports"), (Method::POST, "/v1/pk/battle-reports")]
-        {
-            assert_eq!(request(&app, method, path, None).await.status(), StatusCode::UNAUTHORIZED);
-        }
+        assert_eq!(
+            request(&app, Method::GET, "/v1/kdmt/battle-reports", None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }
