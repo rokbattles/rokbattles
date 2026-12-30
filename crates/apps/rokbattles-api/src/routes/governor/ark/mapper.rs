@@ -18,7 +18,7 @@ pub(crate) struct SecondaryWindow {
 }
 
 pub(crate) fn extract_mail_time_millis(document: &Document) -> Option<i64> {
-    parse_timestamp_millis(nested_value(document, &["metadata", "mail_time"])?)
+    parse_timestamp_millis(document.get("time")?)
 }
 
 pub(crate) fn extract_mail_times(documents: &[Document]) -> Vec<i64> {
@@ -51,7 +51,7 @@ pub(crate) fn map_match_record(
     entry: &MatchedArkMailSet,
     fallback_index: usize,
 ) -> ArkMatchSummary {
-    let alliances = nested_array(&entry.battle_results, &["alliances"])
+    let alliances = nested_array(&entry.battle_results, &["body", "kvs", "asInfos"])
         .into_iter()
         .flatten()
         .filter_map(Bson::as_document)
@@ -59,8 +59,8 @@ pub(crate) fn map_match_record(
         .collect::<Vec<_>>();
 
     let self_alliance_id =
-        parse_i64(nested_value(&entry.battle_results, &["body", "alliance", "id"]));
-    let did_win = parse_bool(nested_value(&entry.battle_results, &["body", "win"]));
+        parse_i64(nested_value(&entry.battle_results, &["body", "kvs", "myAsId"]));
+    let did_win = parse_bool(nested_value(&entry.battle_results, &["body", "kvs", "isWin"]));
     let winner_alliance_id = derive_winner_alliance_id(&alliances, self_alliance_id, did_win);
 
     let fallback_mail_id =
@@ -94,14 +94,14 @@ pub(crate) fn map_match_detail(entry: &MatchedArkMailSet, fallback_index: usize)
 
 fn map_alliance(document: &Document) -> ArkMatchAlliance {
     ArkMatchAlliance {
-        id: parse_i64(nested_value(document, &["alliance", "id"])),
-        name: parse_string(nested_value(document, &["alliance", "name"])),
-        logo: parse_string(nested_value(document, &["alliance", "logo"])),
-        abbreviation: parse_string(nested_value(document, &["alliance", "abbreviation"])),
-        score: parse_i64(nested_value(document, &["score"])),
-        members: parse_i64(nested_value(document, &["members"])),
-        members_max: parse_i64(nested_value(document, &["members_max"])),
-        is_blue: parse_bool(nested_value(document, &["is_blue"])),
+        id: parse_i64(document.get("AllianceId")),
+        name: parse_string(document.get("Name")),
+        logo: parse_string(document.get("Logo")),
+        abbreviation: parse_string(document.get("Abbr")),
+        score: parse_i64(document.get("Score")),
+        members: parse_i64(document.get("Members")),
+        members_max: parse_i64(document.get("MemberMax")),
+        is_blue: parse_bool(document.get("IsBlue")),
     }
 }
 
@@ -124,14 +124,15 @@ fn derive_winner_alliance_id(
 }
 
 fn map_match_overview(individual_results: Option<&Document>) -> ArkMatchDetailOverview {
+    let kvs = individual_results.and_then(|doc| nested_document(doc, &["body", "kvs"]));
     ArkMatchDetailOverview {
-        rank: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["overview", "rank"])))
+        rank: kvs
+            .and_then(|doc| parse_i64(nested_value(doc, &["TotalScoreRank", "Rank"])))
             .filter(|rank| *rank > 0),
-        score: individual_results
+        score: kvs
             .and_then(|doc| {
-                parse_i64(nested_value(doc, &["overview", "score"]))
-                    .or_else(|| parse_i64(nested_value(doc, &["results", "total_score"])))
+                parse_i64(nested_value(doc, &["TotalScoreRank", "Info", "Score"]))
+                    .or_else(|| parse_i64(nested_value(doc, &["FightReport", "TotalScore"])))
             })
             .filter(|score| *score >= 0),
     }
@@ -140,65 +141,47 @@ fn map_match_overview(individual_results: Option<&Document>) -> ArkMatchDetailOv
 fn map_individual_results(
     individual_results: Option<&Document>,
 ) -> ArkMatchDetailIndividualResults {
+    let report =
+        individual_results.and_then(|doc| nested_document(doc, &["body", "kvs", "FightReport"]));
+    let stat = |field: &str| parse_i64(report?.get(field));
     ArkMatchDetailIndividualResults {
-        battles_win: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "battles_win"]))),
-        battles_lose: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "battles_lose"]))),
-        win_rate: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "win_rate"]))),
-        kills: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "kills"]))),
-        severely_wounded: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "severely_wounded"]))),
-        units_healed: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "units_healed"]))),
-        speedups_minutes: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "speedups"]))),
-        teleports: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "teleports"]))),
-        provisions_score: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "gather_score"]))),
-        ark_of_osiris_score: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "flag_score"]))),
-        kill_score: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "kill_score"]))),
-        healing_score: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "healing_score"]))),
-        occupation_score: individual_results
-            .and_then(|doc| parse_i64(nested_value(doc, &["results", "building_score"]))),
+        battles_win: stat("FightWin"),
+        battles_lose: stat("FightLose"),
+        win_rate: stat("WinRate"),
+        kills: stat("Killed"),
+        severely_wounded: stat("BeKilled"),
+        units_healed: stat("HealingCnt"),
+        speedups_minutes: stat("SpeedUpTime"),
+        teleports: stat("RelocateCnt"),
+        provisions_score: stat("GatherScore"),
+        ark_of_osiris_score: stat("FlagScore"),
+        kill_score: stat("KillScore"),
+        // Older reports omit HealingScore. Without a report the score is unknown.
+        healing_score: report.map(|_| stat("HealingScore").unwrap_or_default()),
+        occupation_score: stat("BuildingScore"),
     }
 }
 
 fn map_pairings(individual_results: Option<&Document>) -> Vec<ArkMatchDetailPairing> {
-    let Some(individual_results) = individual_results else {
-        return Vec::new();
-    };
-
-    let Some(pairings) = nested_array(individual_results, &["pairings"]) else {
-        return Vec::new();
-    };
-
-    pairings
-        .iter()
+    individual_results
+        .and_then(|doc| nested_array(doc, &["body", "kvs", "FightReport", "Stat", "HerosStat"]))
+        .into_iter()
+        .flatten()
         .filter_map(Bson::as_document)
         .map(|pairing| ArkMatchDetailPairing {
-            primary_commander_id: parse_i64(nested_value(pairing, &["primary_commander", "id"])),
-            secondary_commander_id: parse_i64(nested_value(
-                pairing,
-                &["secondary_commander", "id"],
-            )),
-            battles: parse_i64(nested_value(pairing, &["battles"])),
-            battles_win: parse_i64(nested_value(pairing, &["battles_win"])),
-            kill_count: parse_i64(nested_value(pairing, &["kill_count"])),
-            kill_points: parse_i64(nested_value(pairing, &["kill_points"])),
-            loss_points: parse_i64(nested_value(pairing, &["severely_wounded"])),
+            primary_commander_id: parse_i64(pairing.get("MainHeroId")),
+            secondary_commander_id: parse_i64(pairing.get("AssistHeroId")),
+            battles: parse_i64(nested_value(pairing, &["AllBattleStat", "BattleCnt"])),
+            battles_win: parse_i64(pairing.get("AllBattleWinCnt")),
+            kill_count: parse_i64(pairing.get("KillCnt")),
+            kill_points: parse_i64(nested_value(pairing, &["AllBattleStat", "KillScore"])),
+            loss_points: parse_i64(nested_value(pairing, &["AllBattleStat", "BeKilledScore"])),
         })
         .collect()
 }
 
 fn league_from_mail(document: &Document) -> ArkLeague {
-    match nested_value(document, &["body", "battle_type"]).and_then(Bson::as_str) {
+    match nested_value(document, &["body", "kvs", "BattleType"]).and_then(Bson::as_str) {
         Some("EgyptLeague") => ArkLeague::Osiris,
         Some("diy_egypt" | "DiyEgypt" | "InviteMatch") => ArkLeague::Custom,
         Some("Practice" | "InvitePractice") => ArkLeague::Practice,
@@ -214,46 +197,52 @@ fn nonnegative_number(value: Option<&Bson>) -> Option<f64> {
 }
 
 fn map_participants(document: &Document) -> Vec<ArkParticipant> {
-    nested_array(document, &["participants"])
+    nested_array(document, &["body", "kvs", "plyRanks"])
         .into_iter()
         .flatten()
         .filter_map(Bson::as_document)
         .enumerate()
         .map(|(index, participant)| ArkParticipant {
             rank: index + 1,
-            name: parse_string(participant.get("player_name")),
+            name: parse_string(participant.get("Name")),
             participated: participant
-                .get("individual_points")
+                .get("Score")
                 .and_then(rokbattles_bson::bson_to_f64_loose)
                 .filter(|value| value.is_finite())
                 .map(|value| value >= 0.0),
             // Negative scores mean the governor did not enter the match.
-            score: nonnegative_number(participant.get("individual_points")),
-            occupation_score: nonnegative_number(participant.get("building_score")),
-            provisions_score: nonnegative_number(participant.get("gather_score")),
-            kill_score: nonnegative_number(participant.get("kill_score")),
-            ark_score: nonnegative_number(participant.get("flag_score")),
+            score: nonnegative_number(participant.get("Score")),
+            occupation_score: nonnegative_number(participant.get("BuildingScore")),
+            provisions_score: nonnegative_number(participant.get("GatherScore")),
+            kill_score: nonnegative_number(participant.get("KillScore")),
+            ark_score: nonnegative_number(participant.get("FlagScore")),
         })
         .collect()
 }
 
 fn map_highlights(document: &Document) -> Vec<ArkHighlight> {
     [
-        "flag_score",
-        "building_score",
-        "gather_score",
-        "killed_score",
-        "be_killed_score",
-        "healing_score",
+        ("flag_score", "maxFlagScore"),
+        ("building_score", "maxBuildingScore"),
+        ("gather_score", "maxGatherScore"),
+        ("killed_score", "maxKilled"),
+        ("be_killed_score", "maxBeKilled"),
+        ("healing_score", "maxHealingScore"),
     ]
     .into_iter()
-    .filter_map(|category| {
-        let value = nested_document(document, &["overview", category])?;
+    .filter_map(|(category, field)| {
+        let value = nested_document(document, &["body", "kvs", field])?;
+        // Missing MVPs can be encoded as a dash and zero without a player ID.
+        let mvp = value.get_document("PlyScore").ok().filter(|player| {
+            player.contains_key("PlyId")
+                || player.get_str("Name").ok() != Some("-")
+                || nonnegative_number(player.get("Score")) != Some(0.0)
+        });
         Some(ArkHighlight {
-            category: category.to_string(),
-            alliance_value: nonnegative_number(value.get("alliance_score")),
-            player_name: parse_string(nested_value(value, &["mvp", "player_name"])),
-            player_value: nonnegative_number(nested_value(value, &["mvp", "score"])),
+            category: category.to_owned(),
+            alliance_value: nonnegative_number(value.get("AsScore")),
+            player_name: parse_string(mvp.and_then(|player| player.get("Name"))),
+            player_value: nonnegative_number(mvp.and_then(|player| player.get("Score"))),
         })
     })
     .collect()
@@ -349,12 +338,14 @@ mod tests {
     fn maps_match_summary_with_winner() {
         let entry = MatchedArkMailSet {
             battle_results: doc! {
-                "metadata": { "mail_id": "m1", "mail_time": 1_000_000_i64 },
-                "body": { "win": false, "alliance": { "id": 7_i64 } },
-                "alliances": [
-                    { "alliance": { "id": 7_i64, "name": "A" }, "is_blue": true },
-                    { "alliance": { "id": 8_i64, "name": "B" }, "is_blue": false },
-                ]
+                "body": { "kvs": {
+                    "isWin": false,
+                    "myAsId": 7_i64,
+                    "asInfos": [
+                        { "AllianceId": 7_i64, "Name": "A", "IsBlue": true },
+                        { "AllianceId": 8_i64, "Name": "B", "IsBlue": false },
+                    ],
+                } }
             },
             battle_results_mail_id: Some("m1".to_string()),
             battle_results_time_millis: 1_000,
@@ -368,11 +359,11 @@ mod tests {
 
     #[test]
     fn participant_scores_preserve_decimals_and_distinguish_absence_from_nonparticipation() {
-        let participants = map_participants(&doc! { "participants": [
-            { "player_name": "Active", "individual_points": 250, "gather_score": 2.5 },
-            { "player_name": "Absent", "individual_points": -1 },
-            { "player_name": "Unknown" },
-        ] });
+        let participants = map_participants(&doc! { "body": { "kvs": { "plyRanks": [
+            { "Name": "Active", "Score": 250, "GatherScore": 2.5 },
+            { "Name": "Absent", "Score": -1 },
+            { "Name": "Unknown" },
+        ] } } });
         assert_eq!(participants[0].score, Some(250.0));
         assert_eq!(participants[0].provisions_score, Some(2.5));
         assert_eq!(participants[0].participated, Some(true));
@@ -383,11 +374,16 @@ mod tests {
 
     #[test]
     fn maps_pairing_loss_points_without_confusing_wounded_units() {
-        let individual = doc! {
-            "overview": { "rank": 0 },
-            "results": { "total_score": 123123, "severely_wounded": 2760854 },
-            "pairings": [{ "battles": 323, "kill_points": 28554639, "severely_wounded": 10580340 }],
-        };
+        let individual = doc! { "body": { "kvs": {
+            "TotalScoreRank": { "Rank": 0 },
+            "FightReport": {
+                "TotalScore": 123123,
+                "BeKilled": 2760854,
+                "Stat": { "HerosStat": [{
+                    "AllBattleStat": { "BattleCnt": 323, "KillScore": 28554639, "BeKilledScore": 10580340 }
+                }] }
+            }
+        } } };
         let overview = map_match_overview(Some(&individual));
         assert_eq!(overview.rank, None);
         assert_eq!(overview.score, Some(123123));
@@ -404,11 +400,43 @@ mod tests {
     }
 
     #[test]
+    fn only_present_fight_reports_default_missing_healing_to_zero() {
+        let absent = doc! { "body": { "kvs": { "TotalScoreRank": { "Rank": 0 } } } };
+        assert_eq!(map_individual_results(Some(&absent)).healing_score, None);
+        let older = doc! { "body": { "kvs": {
+            "TotalScoreRank": { "Rank": 2, "Info": { "Score": 544 } },
+            "FightReport": { "TotalScore": 420, "Stat": [] },
+        } } };
+        assert_eq!(map_match_overview(Some(&older)).score, Some(544));
+        assert_eq!(map_individual_results(Some(&older)).healing_score, Some(0));
+        assert!(map_pairings(Some(&older)).is_empty());
+    }
+
+    #[test]
+    fn highlights_keep_alliance_scores_when_the_mvp_is_missing_or_a_placeholder() {
+        let highlights = map_highlights(&doc! { "body": { "kvs": {
+            "maxFlagScore": { "AsScore": 3 },
+            "maxBuildingScore": { "AsScore": 5, "PlyScore": { "Name": "-", "Score": 0 } },
+            "maxGatherScore": { "AsScore": 0, "PlyScore": { "Name": "-", "Score": 0, "PlyId": 7 } },
+        } } });
+        assert_eq!(highlights.len(), 3);
+        assert_eq!(highlights[0].alliance_value, Some(3.0));
+        assert_eq!(highlights[1].alliance_value, Some(5.0));
+        for entry in &highlights[..2] {
+            assert_eq!(entry.player_name, None);
+            assert_eq!(entry.player_value, None);
+        }
+        assert_eq!(highlights[2].player_name.as_deref(), Some("-"));
+        assert_eq!(highlights[2].player_value, Some(0.0));
+    }
+
+    #[test]
     fn speedup_minutes_preserve_recorded_duration_and_missing_values() {
         for (value, expected) in
             [(Bson::Int64(125), Some(125)), (Bson::Int32(0), Some(0)), (Bson::Null, None)]
         {
-            let individual = doc! { "results": { "speedups": value } };
+            let individual =
+                doc! { "body": { "kvs": { "FightReport": { "SpeedUpTime": value } } } };
             assert_eq!(map_individual_results(Some(&individual)).speedups_minutes, expected);
         }
         assert_eq!(map_individual_results(Some(&doc! {})).speedups_minutes, None);
@@ -418,11 +446,11 @@ mod tests {
     #[test]
     fn older_regular_mail_does_not_guess_golden_or_silver_without_a_session() {
         assert_eq!(
-            league_from_mail(&doc! { "body": { "battle_type": "Egypt" } }),
+            league_from_mail(&doc! { "body": { "kvs": { "BattleType": "Egypt" } } }),
             ArkLeague::Unknown
         );
         assert_eq!(
-            league_from_mail(&doc! { "body": { "battle_type": "EgyptLeague" } }),
+            league_from_mail(&doc! { "body": { "kvs": { "BattleType": "EgyptLeague" } } }),
             ArkLeague::Osiris
         );
     }

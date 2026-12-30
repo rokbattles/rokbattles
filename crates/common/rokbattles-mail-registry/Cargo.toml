@@ -10,9 +10,6 @@ doctest = false
 [features]
 default = []
 processors = [
-    "dep:rokbattles-mail-processor-alliance-aoo-battle-info",
-    "dep:rokbattles-mail-processor-alliance-aoo-battle-results",
-    "dep:rokbattles-mail-processor-alliance-aoo-individual-results",
     "dep:rokbattles-mail-processor-battle",
     "dep:rokbattles-mail-processor-duelbattle2",
     "dep:rokbattles-mail-sdk",
@@ -20,9 +17,6 @@ processors = [
 
 [dependencies]
 serde_json.workspace = true
-rokbattles-mail-processor-alliance-aoo-battle-info = { path = "../rokbattles-mail-processor-alliance-aoo-battle-info", optional = true }
-rokbattles-mail-processor-alliance-aoo-battle-results = { path = "../rokbattles-mail-processor-alliance-aoo-battle-results", optional = true }
-rokbattles-mail-processor-alliance-aoo-individual-results = { path = "../rokbattles-mail-processor-alliance-aoo-individual-results", optional = true }
 rokbattles-mail-processor-battle = { path = "../rokbattles-mail-processor-battle", optional = true }
 rokbattles-mail-processor-duelbattle2 = { path = "../rokbattles-mail-processor-duelbattle2", optional = true }
 rokbattles-mail-sdk = { path = "../rokbattles-mail-sdk", optional = true }

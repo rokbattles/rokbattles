@@ -165,9 +165,8 @@ fn is_better_candidate(
 }
 
 fn to_candidate(document: Document, sequence: u32) -> Option<MatchCandidate> {
-    let metadata = document.get_document("metadata").ok()?;
     let mail_time_millis = extract_mail_time_millis(&document)?;
-    let mail_id = parse_string(metadata.get("mail_id"));
+    let mail_id = parse_string(document.get("id"));
     let mail_id_key = mail_id.clone().unwrap_or_default();
 
     Some(MatchCandidate {
@@ -185,14 +184,14 @@ mod tests {
     use super::*;
 
     fn individual_mail_id(matched: &MatchedArkMailSet) -> Option<&str> {
-        matched.individual_results.as_ref()?.get_document("metadata").ok()?.get_str("mail_id").ok()
+        matched.individual_results.as_ref()?.get_str("id").ok()
     }
 
     #[test]
     fn matches_exact_timestamp_candidates() {
         let matched = match_ark_mails(
-            vec![doc! { "metadata": { "mail_id": "r1", "mail_time": 1_700_000_000_i64 } }],
-            vec![doc! { "metadata": { "mail_id": "n1", "mail_time": 1_700_000_000_i64 } }],
+            vec![doc! { "id": "r1", "time": 1_700_000_000_i64 }],
+            vec![doc! { "id": "n1", "time": 1_700_000_000_i64 }],
             60_000,
         );
 
@@ -204,10 +203,10 @@ mod tests {
     fn consumes_each_individual_result_only_once() {
         let matched = match_ark_mails(
             vec![
-                doc! { "metadata": { "mail_id": "r1", "mail_time": 1_700_000_000_i64 } },
-                doc! { "metadata": { "mail_id": "r2", "mail_time": 1_700_000_001_i64 } },
+                doc! { "id": "r1", "time": 1_700_000_000_i64 },
+                doc! { "id": "r2", "time": 1_700_000_001_i64 },
             ],
-            vec![doc! { "metadata": { "mail_id": "n1", "mail_time": 1_700_000_000_i64 } }],
+            vec![doc! { "id": "n1", "time": 1_700_000_000_i64 }],
             60_000,
         );
 
@@ -220,8 +219,8 @@ mod tests {
     fn matches_bson_dates_with_string_encoded_timestamps() {
         let timestamp = mongodb::bson::DateTime::from_millis(1_700_000_000_000);
         let matched = match_ark_mails(
-            vec![doc! { "metadata": { "mail_id": "r1", "mail_time": timestamp } }],
-            vec![doc! { "metadata": { "mail_id": "n1", "mail_time": "1700000000000000" } }],
+            vec![doc! { "id": "r1", "time": timestamp }],
+            vec![doc! { "id": "n1", "time": "1700000000000000" }],
             60_000,
         );
 
@@ -235,10 +234,10 @@ mod tests {
         let base_micros = 1_700_000_000_000_000_i64;
 
         let matched = match_ark_mails(
-            vec![doc! { "metadata": { "mail_id": "r1", "mail_time": base_micros } }],
+            vec![doc! { "id": "r1", "time": base_micros }],
             vec![
-                doc! { "metadata": { "mail_id": "older", "mail_time": base_micros - 100_000 } },
-                doc! { "metadata": { "mail_id": "newer", "mail_time": base_micros + 100_000 } },
+                doc! { "id": "older", "time": base_micros - 100_000 },
+                doc! { "id": "newer", "time": base_micros + 100_000 },
             ],
             500,
         );
@@ -251,10 +250,10 @@ mod tests {
         let base_micros = 1_700_000_000_000_000_i64;
 
         let matched = match_ark_mails(
-            vec![doc! { "metadata": { "mail_id": "r1", "mail_time": base_micros } }],
+            vec![doc! { "id": "r1", "time": base_micros }],
             vec![
-                doc! { "metadata": { "mail_id": "z-id", "mail_time": base_micros } },
-                doc! { "metadata": { "mail_id": "a-id", "mail_time": base_micros } },
+                doc! { "id": "z-id", "time": base_micros },
+                doc! { "id": "a-id", "time": base_micros },
             ],
             500,
         );
@@ -267,8 +266,8 @@ mod tests {
         let base_micros = 1_700_000_000_000_000_i64;
 
         let matched = match_ark_mails(
-            vec![doc! { "metadata": { "mail_id": "r1", "mail_time": base_micros } }],
-            vec![doc! { "metadata": { "mail_id": "far", "mail_time": base_micros + 10_000_000 } }],
+            vec![doc! { "id": "r1", "time": base_micros }],
+            vec![doc! { "id": "far", "time": base_micros + 10_000_000 }],
             500,
         );
 

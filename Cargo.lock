@@ -4819,30 +4819,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rokbattles-mail-processor-alliance-aoo-battle-info"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-alliance-aoo-battle-results"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-alliance-aoo-individual-results"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
 name = "rokbattles-mail-processor-battle"
 version = "1.9.8"
 dependencies = [
@@ -4876,9 +4852,6 @@ dependencies = [
 name = "rokbattles-mail-registry"
 version = "1.9.8"
 dependencies = [
- "rokbattles-mail-processor-alliance-aoo-battle-info",
- "rokbattles-mail-processor-alliance-aoo-battle-results",
- "rokbattles-mail-processor-alliance-aoo-individual-results",
  "rokbattles-mail-processor-battle",
  "rokbattles-mail-processor-duelbattle2",
  "rokbattles-mail-sdk",

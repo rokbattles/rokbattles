@@ -110,6 +110,11 @@ mod tests {
             ("EventMemberLootReport", "Persistent.Mail.28722408178369207531"),
             ("KillEliteBarReport", "Persistent.Mail.58081597179130534931"),
             ("BarCanyonKillBoss", "Persistent.Mail.83062859177409782917"),
+            ("Alliance", "Persistent.Mail.102185423177177256731"),
+            ("Alliance", "Persistent.Mail.102185425177177256731"),
+            ("Alliance", "Persistent.Mail.102185429177177256731"),
+            ("Alliance", "Persistent.Mail.6906962177237730831"),
+            ("Alliance", "Persistent.Mail.6906964177237730831"),
         ];
         for (category, name) in fixtures {
             fs::copy(samples.join(category).join(name), input_dir.path().join(name))

@@ -171,13 +171,7 @@ mod tests {
 
     #[test]
     fn only_mail_with_active_processors_enters_the_queue() {
-        for label in [
-            "Battle",
-            "DuelBattle2",
-            "AllianceAOOBattleResults",
-            "AllianceAOOBattleInfo",
-            "AllianceAOOIndividualResults",
-        ] {
+        for label in ["Battle", "DuelBattle2"] {
             assert_eq!(insert_status_for_mail_type(label), STATUS_PENDING, "{label}");
         }
         for label in [
@@ -190,6 +184,9 @@ mod tests {
             "SystemBarbarianFort",
             "SystemKaharTreasure",
             "SystemKauKaruak",
+            "AllianceAOOBattleResults",
+            "AllianceAOOBattleInfo",
+            "AllianceAOOIndividualResults",
         ] {
             assert_eq!(insert_status_for_mail_type(label), STATUS_MIGRATED, "{label}");
         }
@@ -213,6 +210,27 @@ mod tests {
                     "../../../../../samples/CarriageSentReport/Persistent.Mail.78351364177661381616"
                 ),
                 "CarriageSentReport",
+                STATUS_MIGRATED,
+            ),
+            (
+                include_bytes!(
+                    "../../../../../samples/Alliance/Persistent.Mail.6906962177237730831"
+                ),
+                "AllianceAOOBattleResults",
+                STATUS_MIGRATED,
+            ),
+            (
+                include_bytes!(
+                    "../../../../../samples/Alliance/Persistent.Mail.102185425177177256731"
+                ),
+                "AllianceAOOBattleInfo",
+                STATUS_MIGRATED,
+            ),
+            (
+                include_bytes!(
+                    "../../../../../samples/Alliance/Persistent.Mail.6906964177237730831"
+                ),
+                "AllianceAOOIndividualResults",
                 STATUS_MIGRATED,
             ),
             (

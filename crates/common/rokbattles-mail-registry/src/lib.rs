@@ -53,9 +53,8 @@
 //! # Features
 //!
 //! The default build provides detection and metadata without processor
-//! dependencies. Enable `processors` to expose `process_mail`, which forwards
-//! the payload to the processor selected by the caller's [`MailType`]. The
-//! registered categories are the same with or without this feature.
+//! dependencies. Enable `processors` to expose `process_mail` for Battle and
+//! DuelBattle2. Detection and the processing policy are independent of this feature.
 
 use std::fmt;
 
@@ -230,13 +229,6 @@ impl MailType {
         match self {
             Self::Battle => MailProcessing::Process("mails_battle"),
             Self::DuelBattle2 => MailProcessing::Process("mails_duelbattle2"),
-            Self::AllianceAOOBattleResults => {
-                MailProcessing::Process("mails_alliance_aoobattleresults")
-            }
-            Self::AllianceAOOBattleInfo => MailProcessing::Process("mails_alliance_aoobattleinfo"),
-            Self::AllianceAOOIndividualResults => {
-                MailProcessing::Process("mails_alliance_aooindividualresults")
-            }
             Self::BarCanyonKillBoss
             | Self::KillEliteBarReport
             | Self::GhostCavKillBar
@@ -245,7 +237,10 @@ impl MailType {
             | Self::CarriageSentReport
             | Self::SystemBarbarianFort
             | Self::SystemKaharTreasure
-            | Self::SystemKauKaruak => MailProcessing::Migrated,
+            | Self::SystemKauKaruak
+            | Self::AllianceAOOBattleResults
+            | Self::AllianceAOOBattleInfo
+            | Self::AllianceAOOIndividualResults => MailProcessing::Migrated,
             Self::ScoutReport | Self::SystemBundle => MailProcessing::Unprocessable,
         }
     }
@@ -469,15 +464,6 @@ pub fn process_mail(
     match mail_type {
         MailType::Battle => rokbattles_mail_processor_battle::process(input),
         MailType::DuelBattle2 => rokbattles_mail_processor_duelbattle2::process(input),
-        MailType::AllianceAOOBattleResults => {
-            rokbattles_mail_processor_alliance_aoo_battle_results::process(input)
-        }
-        MailType::AllianceAOOBattleInfo => {
-            rokbattles_mail_processor_alliance_aoo_battle_info::process(input)
-        }
-        MailType::AllianceAOOIndividualResults => {
-            rokbattles_mail_processor_alliance_aoo_individual_results::process(input)
-        }
         _ => Err(rokbattles_mail_sdk::ProcessError::UnsupportedMailType(mail_type.as_str())),
     }
 }
@@ -846,15 +832,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            collections,
-            [
-                "mails_battle",
-                "mails_duelbattle2",
-                "mails_alliance_aoobattleresults",
-                "mails_alliance_aoobattleinfo",
-                "mails_alliance_aooindividualresults",
-            ]
-        );
+        assert_eq!(collections, ["mails_battle", "mails_duelbattle2"]);
     }
 }

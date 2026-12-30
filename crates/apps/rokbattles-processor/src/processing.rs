@@ -843,9 +843,28 @@ mod tests {
             raw.count_documents(doc! {"_id": requeued.id, "processedAt": previous}).await.unwrap(),
             1
         );
-        let names = db.list_collection_names().await.unwrap();
-        // Only the queue, Battle, DuelBattle2, and three Alliance collections.
-        assert_eq!(names.len(), 6, "{names:?}");
+        // All three Ark of Osiris categories also bypass the processed collections.
+        for bytes in [
+            include_bytes!("../../../../samples/Alliance/Persistent.Mail.102185423177177256731")
+                .as_slice(),
+            include_bytes!("../../../../samples/Alliance/Persistent.Mail.102185425177177256731")
+                .as_slice(),
+            include_bytes!("../../../../samples/Alliance/Persistent.Mail.102185429177177256731")
+                .as_slice(),
+        ] {
+            let mut alliance = raw_mail_from_bytes(bytes);
+            alliance.mail_id =
+                rokbattles_mail_codec::decode(bytes).unwrap()["id"].as_str().unwrap().into();
+            alliance.status = crate::storage::STATUS_REPROCESS.into();
+            raw.insert_one(document_from_raw(&alliance)).await.unwrap();
+            assert_eq!(process_batch(&storage, &config, &pool).await.unwrap(), 1);
+            let source = raw.find_one(doc! {"_id": alliance.id}).await.unwrap().unwrap();
+            assert_eq!(source.get_str("status").unwrap(), STATUS_MIGRATED);
+            assert!(!source.contains_key("processedAt"));
+        }
+        let mut names = db.list_collection_names().await.unwrap();
+        names.sort();
+        assert_eq!(names, ["g_rok_mails", "mails_battle", "mails_duelbattle2"]);
         db.drop().await.unwrap();
     }
 

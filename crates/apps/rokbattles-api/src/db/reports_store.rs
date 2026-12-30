@@ -96,8 +96,7 @@ pub struct ReportsStore {
     mails_battle: Collection<Document>,
     lostland_list: Collection<Document>,
     mails_duelbattle2: Collection<Document>,
-    mails_alliance_aoobattleresults: Collection<Document>,
-    mails_alliance_aooindividualresults: Collection<Document>,
+    alliance: Collection<Document>,
     raw_battle: Collection<Document>,
     system: Collection<Document>,
     event_member_loot: Collection<Document>,
@@ -145,9 +144,7 @@ impl ReportsStore {
             mails_battle: db.collection("mails_battle"),
             lostland_list: db.collection("g_rok_lostland_list"),
             mails_duelbattle2: db.collection("mails_duelbattle2"),
-            mails_alliance_aoobattleresults: db.collection("mails_alliance_aoobattleresults"),
-            mails_alliance_aooindividualresults: db
-                .collection("mails_alliance_aooindividualresults"),
+            alliance: db.collection("v2_mail_Alliance"),
             raw_battle: db.collection("v2_mail_Battle"),
             system: db.collection("v2_mail_System"),
             event_member_loot: db.collection("v2_mail_EventMemberLootReport"),
@@ -302,30 +299,11 @@ impl ReportsStore {
             self.mails_duelbattle2.create_index(model).await?;
         }
 
-        let ark_battle_results_models = vec![
-            IndexModel::builder()
-                .keys(
-                    doc! { "metadata.mail_receiver": 1, "body.type": 1, "metadata.mail_time": -1 },
-                )
-                .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_id": 1 })
-                .build(),
-        ];
-
-        for model in ark_battle_results_models {
-            self.mails_alliance_aoobattleresults.create_index(model).await?;
-        }
-
-        let ark_individual_results_index = IndexModel::builder()
-            .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
-            .build();
-        self.mails_alliance_aooindividualresults.create_index(ark_individual_results_index).await?;
-
         // The API or jobs can start before ingress on an empty database. An
         // implicit collection created by createIndexes would use Snappy.
         let existing = self.db.list_collection_names().await?;
         for collection in [
+            &self.alliance,
             &self.raw_battle,
             &self.rss,
             &self.carriage,
@@ -344,9 +322,9 @@ impl ReportsStore {
                 .await?;
         }
 
-        // Personal resources and loot use the receiver and microsecond timestamp
-        // at the root of each decoded mail.
+        // Governor queries use the receiver and microsecond timestamp at the mail root.
         for collection in [
+            &self.alliance,
             &self.raw_battle,
             &self.rss,
             &self.carriage,
@@ -582,14 +560,9 @@ impl ReportsStore {
         &self.mails_duelbattle2
     }
 
-    /// Access Ark of Osiris battle results mails.
-    pub fn alliance_aoobattleresults_collection(&self) -> &Collection<Document> {
-        &self.mails_alliance_aoobattleresults
-    }
-
-    /// Access Ark of Osiris individual results mails.
-    pub fn alliance_aooindividualresults_collection(&self) -> &Collection<Document> {
-        &self.mails_alliance_aooindividualresults
+    /// Alliance mail includes both team and individual Ark of Osiris results.
+    pub fn alliance_collection(&self) -> &Collection<Document> {
+        &self.alliance
     }
 
     /// System mail contains several reward categories. Always restrict the subtype and parameter.
