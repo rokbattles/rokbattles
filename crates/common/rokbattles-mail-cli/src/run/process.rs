@@ -203,61 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn write_processed_json_writes_barcanyonkillboss_metadata_and_npc() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let input = temp.path().join("sample.mail");
-        let sample_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../samples/BarCanyonKillBoss/Persistent.Mail.21162669176948646831.json");
-        let json = fs::read_to_string(sample_path).expect("read sample");
-        let value: Value = serde_json::from_str(&json).expect("parse sample");
-
-        write_processed_json(temp.path(), &input, &value, true).unwrap();
-        let output = processed_output_path(temp.path(), &input).unwrap();
-        let output_json = fs::read_to_string(output).expect("read processed");
-        let parsed: Value = serde_json::from_str(&output_json).expect("parse processed");
-        assert_eq!(parsed["metadata"]["mail_id"], json!("21162669176948646831"));
-        assert_eq!(parsed["npc"]["type"], json!(102000055));
-        assert_eq!(parsed["npc"]["level"], json!(25));
-    }
-
-    #[test]
-    fn write_processed_json_writes_killelitebarreport_sections() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let input = temp.path().join("sample.mail");
-        let value: Value = serde_json::from_str(include_str!(
-            "../../../../../samples/KillEliteBarReport/Persistent.Mail.58081597179130534931.json"
-        ))
-        .expect("parse sample");
-
-        write_processed_json(temp.path(), &input, &value, true).expect("write processed report");
-
-        let output = processed_output_path(temp.path(), &input).expect("output path");
-        let parsed: Value = serde_json::from_slice(&fs::read(output).expect("read processed"))
-            .expect("parse processed");
-
-        assert_eq!(parsed["metadata"]["mail_id"], json!("58081597179130534931"));
-
-        assert_eq!(
-            parsed["npc"],
-            json!({
-                "type": 111,
-                "level": 1,
-                "location": { "x": 3816.540771484375, "y": 3958.83203125 }
-            })
-        );
-
-        assert_eq!(parsed["participants"].as_array().expect("participants").len(), 2);
-        assert_eq!(
-            parsed["participants"][0]["loot"][0],
-            json!({
-                "type": 2,
-                "sub_type": 1,
-                "value": 3
-            })
-        );
-    }
-
-    #[test]
     fn write_processed_json_writes_duelbattle2_metadata() {
         let temp = tempfile::tempdir().expect("temp dir");
         let input = temp.path().join("sample.mail");
@@ -271,46 +216,6 @@ mod tests {
         let output_json = fs::read_to_string(output).expect("read processed");
         let parsed: Value = serde_json::from_str(&output_json).expect("parse processed");
         assert_eq!(parsed["metadata"]["mail_id"], json!("4197312176618249531"));
-    }
-
-    #[test]
-    fn write_processed_json_writes_system_barbarianfort_fields() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let input = temp.path().join("sample.mail");
-        let sample_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../samples/System/Persistent.Mail.87938122177133895831.json");
-        let json = fs::read_to_string(sample_path).expect("read sample");
-        let value: Value = serde_json::from_str(&json).expect("parse sample");
-
-        write_processed_json(temp.path(), &input, &value, true).unwrap();
-        let output = processed_output_path(temp.path(), &input).unwrap();
-        let output_json = fs::read_to_string(output).expect("read processed");
-        let parsed: Value = serde_json::from_str(&output_json).expect("parse processed");
-        assert_eq!(parsed["metadata"]["mail_id"], json!("87938122177133895831"));
-        assert_eq!(parsed["body"]["target_name"], json!("Level9"));
-        assert_eq!(parsed["body"]["sub_type"], json!(11));
-        assert_eq!(parsed["body"]["sub_param"], json!(1));
-        assert_eq!(parsed["body"]["content"], json!({ "percentage": 52.0, "tier": 6, "level": 9 }));
-        assert_eq!(parsed["rewards"].as_array().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn write_processed_json_writes_rss_fields() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let input = temp.path().join("sample.mail");
-        let sample_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../samples/Rss/Persistent.Mail.113164877177212776431.json");
-        let json = fs::read_to_string(sample_path).expect("read sample");
-        let value: Value = serde_json::from_str(&json).expect("parse sample");
-
-        write_processed_json(temp.path(), &input, &value, true).unwrap();
-        let output = processed_output_path(temp.path(), &input).unwrap();
-        let output_json = fs::read_to_string(output).expect("read processed");
-        let parsed: Value = serde_json::from_str(&output_json).expect("parse processed");
-        assert_eq!(parsed["metadata"]["mail_id"], json!("113164877177212776431"));
-        assert_eq!(parsed["rss"]["rss_type"], json!(1));
-        assert_eq!(parsed["rss"]["rss_value"], json!(4104.32));
-        assert_eq!(parsed["rss"]["rss_bonus"], json!(232));
     }
 
     #[test]

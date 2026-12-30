@@ -2,10 +2,12 @@
 
 mod auth_store;
 mod battle_list_index;
+pub mod battle_loot;
 mod developer_apps_store;
 mod game_localization_store;
 mod game_query_store;
 mod program_applications_store;
+pub mod raw_loot;
 mod reports_store;
 mod territory_planner_v2_store;
 

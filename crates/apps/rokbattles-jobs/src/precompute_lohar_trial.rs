@@ -6,7 +6,7 @@ use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
 };
-use rokbattles_api::db::ReportsStore;
+use rokbattles_api::db::{ReportsStore, raw_loot::LootSource};
 use rokbattles_bson::nested_i64_exact as nested_i64;
 use serde::ser::Error as _;
 
@@ -70,23 +70,12 @@ async fn read_observed_reports(
     cutoff_mail_time: i64,
 ) -> Result<(BTreeMap<i64, AggregateStats>, LoharTrialPrecomputeStats), JobsError> {
     let mut cursor = source
-        .aggregate([
-            doc! { "$match": {
-                "npc.type": { "$in": NPC_IDS.to_vec() },
-                "metadata.mail_time": { "$gte": cutoff_mail_time },
-            } },
-            doc! { "$project": {
-                "_id": 0,
-                "npc": 1,
-                "metadata.mail_time": 1,
-                "metadata.server_id": 1,
-                "participants.player_id": 1,
-                "participants.loot": 1,
-                "participants.damage_rate": 1,
-            } },
-            doc! { "$sort": { "metadata.mail_time": 1 } },
-        ])
-        .allow_disk_use(true)
+        .find(doc! {
+            "body.content.npcType": { "$in": NPC_IDS.to_vec() },
+            "time": { "$gte": cutoff_mail_time },
+        })
+        .sort(doc! { "time": 1 })
+        .projection(LootSource::Npc.projection())
         .await?;
 
     let mut aggregates: BTreeMap<_, _> =

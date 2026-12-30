@@ -15,7 +15,7 @@ use mongodb::{
 };
 use serde_json::Value;
 
-use crate::error::ApiError;
+use crate::{error::ApiError, mail::STATUS_MIGRATED};
 
 const METADATA: &str = "v2_mail_metadata";
 
@@ -94,6 +94,24 @@ impl Storage {
 
         upload.document.append("_id", id);
         upload.metadata.append("_id", id);
+        if let Err(error) = self.insert_v2(upload).await {
+            // Migrated rows bypass the queue. Flag incomplete writes without
+            // changing active processors' fallback or an intervening requeue.
+            if input.status == STATUS_MIGRATED {
+                self.compressed_raw
+                    .update_one(
+                        doc! {"_id": id, "status": STATUS_MIGRATED, "updatedAt": input.now},
+                        doc! {"$set": {"status": "error"}, "$currentDate": {"updatedAt": true}},
+                    )
+                    .await
+                    .map_err(|error| ApiError::database("legacy mail error status", error))?;
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    async fn insert_v2(&self, upload: raw::Upload) -> Result<(), ApiError> {
         self.db
             .collection::<RawDocumentBuf>(&upload.collection)
             .insert_one(upload.document)
@@ -103,7 +121,7 @@ impl Storage {
             .insert_one(upload.metadata)
             .await
             .map_err(|error| ApiError::database("mail metadata insert", error))?;
-        Ok(true)
+        Ok(())
     }
 }
 

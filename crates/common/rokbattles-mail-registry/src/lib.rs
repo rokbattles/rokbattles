@@ -1,7 +1,7 @@
-//! Identifies supported mail categories and maps them to labels and collections.
+//! Identifies supported mail categories and their processing requirements.
 //!
 //! Use [`detect_mail_type`] to classify a decoded JSON payload, then use
-//! [`MailType`] for its canonical label or MongoDB collection name. Detection
+//! [`MailType`] for its canonical label or processing policy. Detection
 //! inspects an object root and selected discriminator fields; it does not
 //! validate the complete payload expected by a processor.
 //!
@@ -28,7 +28,7 @@
 //!
 //! `EventMemberLootReport` also requires `body.content.EventName` to be `GVE`,
 //! ignoring ASCII case. Other event names are unsupported. The canonical
-//! System and Alliance labels for processable categories can also appear
+//! System and Alliance labels for non-bundle categories can also appear
 //! directly in the root `type`. Bundle mail always requires the System subtype.
 //!
 //! # Examples
@@ -47,7 +47,7 @@
 //! let category = detect_mail_type(&mail).expect("recognized subtype");
 //! assert_eq!(category, MailType::SystemKaharTreasure);
 //! assert_eq!(category.as_str(), "SystemKaharTreasure");
-//! assert_eq!(category.collection_name(), "mails_system_kahartreasure");
+//! assert!(!category.is_processable());
 //! ```
 //!
 //! # Features
@@ -75,7 +75,19 @@ pub const MAIL_TYPE_ALLIANCE_AOO_BATTLE_RESULTS: &str = "AllianceAOOBattleResult
 pub const MAIL_TYPE_ALLIANCE_AOO_BATTLE_INFO: &str = "AllianceAOOBattleInfo";
 /// Canonical registry label for [`MailType::AllianceAOOIndividualResults`].
 pub const MAIL_TYPE_ALLIANCE_AOO_INDIVIDUAL_RESULTS: &str = "AllianceAOOIndividualResults";
-/// A registered mail category with a canonical label and collection name.
+
+/// How the legacy mail queue handles a recognized category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailProcessing {
+    /// Build a processed report in the named collection.
+    Process(&'static str),
+    /// The raw v2 document replaces the previously processed report.
+    Migrated,
+    /// This category never had a processor.
+    Unprocessable,
+}
+
+/// A registered mail category with a canonical label.
 ///
 /// Labels identify application categories and may differ from the game's root
 /// `type` string. Parse a known category label with [`Self::from_label`], or
@@ -212,35 +224,36 @@ impl MailType {
         }
     }
 
+    /// Select the handling of this category for both ingress and queued mail.
+    #[must_use]
+    pub const fn processing(self) -> MailProcessing {
+        match self {
+            Self::Battle => MailProcessing::Process("mails_battle"),
+            Self::DuelBattle2 => MailProcessing::Process("mails_duelbattle2"),
+            Self::AllianceAOOBattleResults => {
+                MailProcessing::Process("mails_alliance_aoobattleresults")
+            }
+            Self::AllianceAOOBattleInfo => MailProcessing::Process("mails_alliance_aoobattleinfo"),
+            Self::AllianceAOOIndividualResults => {
+                MailProcessing::Process("mails_alliance_aooindividualresults")
+            }
+            Self::BarCanyonKillBoss
+            | Self::KillEliteBarReport
+            | Self::GhostCavKillBar
+            | Self::EventMemberLootReport
+            | Self::Rss
+            | Self::CarriageSentReport
+            | Self::SystemBarbarianFort
+            | Self::SystemKaharTreasure
+            | Self::SystemKauKaruak => MailProcessing::Migrated,
+            Self::ScoutReport | Self::SystemBundle => MailProcessing::Unprocessable,
+        }
+    }
+
     /// Returns whether the category has a registered processor.
     #[must_use]
     pub const fn is_processable(self) -> bool {
-        !matches!(self, Self::ScoutReport | Self::SystemBundle)
-    }
-
-    /// Returns the MongoDB collection name assigned to this category.
-    ///
-    /// This is metadata only; the registry does not access the database.
-    #[must_use]
-    pub fn collection_name(self) -> &'static str {
-        match self {
-            Self::Battle => "mails_battle",
-            Self::DuelBattle2 => "mails_duelbattle2",
-            Self::BarCanyonKillBoss => "mails_barcanyonkillboss",
-            Self::KillEliteBarReport => "mails_killelitebarreport",
-            Self::GhostCavKillBar => "mails_ghostcavkillbar",
-            Self::EventMemberLootReport => "mails_eventmemberlootreport",
-            Self::Rss => "mails_rss",
-            Self::CarriageSentReport => "mails_carriagesentreport",
-            Self::ScoutReport => "mails_scoutreport",
-            Self::SystemBarbarianFort => "mails_system_barbarianfort",
-            Self::SystemBundle => "mails_system_bundle",
-            Self::SystemKaharTreasure => "mails_system_kahartreasure",
-            Self::SystemKauKaruak => "mails_system_kaukaruak",
-            Self::AllianceAOOBattleResults => "mails_alliance_aoobattleresults",
-            Self::AllianceAOOBattleInfo => "mails_alliance_aoobattleinfo",
-            Self::AllianceAOOIndividualResults => "mails_alliance_aooindividualresults",
-        }
+        matches!(self.processing(), MailProcessing::Process(_))
     }
 }
 
@@ -293,7 +306,7 @@ pub fn raw_mail_type_string(value: &Value) -> Option<String> {
 /// values and the GVE event name are compared ignoring ASCII case.
 ///
 /// A successful match identifies a supported category. Canonical labels for
-/// processable System and Alliance categories are accepted directly.
+/// System and Alliance categories except SystemBundle are accepted directly.
 #[must_use]
 pub fn detect_mail_type_from_root(root: &Map<String, Value>) -> Option<MailType> {
     let mail_type = root.get("type").and_then(Value::as_str)?;
@@ -456,25 +469,6 @@ pub fn process_mail(
     match mail_type {
         MailType::Battle => rokbattles_mail_processor_battle::process(input),
         MailType::DuelBattle2 => rokbattles_mail_processor_duelbattle2::process(input),
-        MailType::BarCanyonKillBoss => rokbattles_mail_processor_barcanyonkillboss::process(input),
-        MailType::KillEliteBarReport => {
-            rokbattles_mail_processor_killelitebarreport::process(input)
-        }
-        MailType::GhostCavKillBar => rokbattles_mail_processor_ghostcavkillbar::process(input),
-        MailType::EventMemberLootReport => {
-            rokbattles_mail_processor_eventmemberlootreport::process(input)
-        }
-        MailType::Rss => rokbattles_mail_processor_rss::process(input),
-        MailType::CarriageSentReport => {
-            rokbattles_mail_processor_carriagesentreport::process(input)
-        }
-        MailType::SystemBarbarianFort => {
-            rokbattles_mail_processor_system_barbarianfort::process(input)
-        }
-        MailType::SystemKauKaruak => rokbattles_mail_processor_system_kaukaruak::process(input),
-        MailType::SystemKaharTreasure => {
-            rokbattles_mail_processor_system_kahartreasure::process(input)
-        }
         MailType::AllianceAOOBattleResults => {
             rokbattles_mail_processor_alliance_aoo_battle_results::process(input)
         }
@@ -484,9 +478,7 @@ pub fn process_mail(
         MailType::AllianceAOOIndividualResults => {
             rokbattles_mail_processor_alliance_aoo_individual_results::process(input)
         }
-        MailType::ScoutReport | MailType::SystemBundle => {
-            Err(rokbattles_mail_sdk::ProcessError::UnsupportedMailType(mail_type.as_str()))
-        }
+        _ => Err(rokbattles_mail_sdk::ProcessError::UnsupportedMailType(mail_type.as_str())),
     }
 }
 
@@ -520,7 +512,7 @@ mod tests {
     #[cfg(feature = "processors")]
     #[test]
     fn rejects_dispatch_for_raw_only_categories() {
-        for mail_type in [MailType::ScoutReport, MailType::SystemBundle] {
+        for mail_type in MailType::ALL.into_iter().filter(|t| !t.is_processable()) {
             assert!(matches!(
                 process_mail(mail_type, &Value::Null),
                 Err(rokbattles_mail_sdk::ProcessError::UnsupportedMailType(label))
@@ -538,28 +530,8 @@ mod tests {
         assert_eq!(detect_mail_type(&json!({"type": "GhostCavTriggerTask"})), None);
         assert_eq!(MailType::from_label("GhostCavKillBar"), Some(MailType::GhostCavKillBar));
         assert_eq!(MailType::GhostCavKillBar.as_str(), "GhostCavKillBar");
-        assert_eq!(MailType::GhostCavKillBar.collection_name(), "mails_ghostcavkillbar");
         assert!(MailType::ALL.contains(&MailType::GhostCavKillBar));
-        assert!(is_processable_mail_type("GhostCavKillBar"));
-    }
-
-    #[cfg(feature = "processors")]
-    #[test]
-    fn dispatches_ghost_cav_kill_bar_sample() {
-        let input: Value = serde_json::from_str(include_str!(
-            "../../../../samples/GhostCavKillBar/Persistent.Mail.13411379179417835931.json"
-        ))
-        .expect("parse sample");
-        let mail_type = detect_mail_type(&input).expect("registered category");
-        let processed = process_mail(mail_type, &input).expect("process sample");
-        assert_eq!(processed.sections()["npc"].fields()["type"], json!(70005));
-        assert_eq!(
-            processed.sections()["participants"].array().expect("participants")[0]["loot"]
-                .as_array()
-                .expect("loot")
-                .len(),
-            5
-        );
+        assert!(!is_processable_mail_type("GhostCavKillBar"));
     }
 
     #[test]
@@ -574,7 +546,6 @@ mod tests {
 
         assert_eq!(MailType::from_label("SystemKauKaruak"), Some(MailType::SystemKauKaruak));
         assert_eq!(MailType::SystemKauKaruak.to_string(), "SystemKauKaruak");
-        assert_eq!(MailType::SystemKauKaruak.collection_name(), "mails_system_kaukaruak");
         assert!(MailType::ALL.contains(&MailType::SystemKauKaruak));
     }
 
@@ -867,93 +838,23 @@ mod tests {
     }
 
     #[test]
-    fn collection_name_matches_expected() {
-        assert_eq!(MailType::Battle.collection_name(), "mails_battle");
-        assert_eq!(MailType::DuelBattle2.collection_name(), "mails_duelbattle2");
-        assert_eq!(MailType::BarCanyonKillBoss.collection_name(), "mails_barcanyonkillboss");
-        assert_eq!(MailType::KillEliteBarReport.collection_name(), "mails_killelitebarreport");
+    fn only_active_processors_have_an_output_collection() {
+        let collections: Vec<_> = MailType::ALL
+            .into_iter()
+            .filter_map(|mail_type| match mail_type.processing() {
+                MailProcessing::Process(collection) => Some(collection),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            MailType::EventMemberLootReport.collection_name(),
-            "mails_eventmemberlootreport"
-        );
-        assert_eq!(MailType::Rss.collection_name(), "mails_rss");
-        assert_eq!(MailType::SystemBarbarianFort.collection_name(), "mails_system_barbarianfort");
-        assert_eq!(MailType::SystemKaharTreasure.collection_name(), "mails_system_kahartreasure");
-        assert_eq!(
-            MailType::AllianceAOOBattleResults.collection_name(),
-            "mails_alliance_aoobattleresults"
-        );
-        assert_eq!(
-            MailType::AllianceAOOBattleInfo.collection_name(),
-            "mails_alliance_aoobattleinfo"
-        );
-        assert_eq!(
-            MailType::AllianceAOOIndividualResults.collection_name(),
-            "mails_alliance_aooindividualresults"
-        );
-    }
-
-    #[cfg(feature = "processors")]
-    #[test]
-    fn process_mail_dispatches_system_kahar_treasure() {
-        let payload = json!({
-            "type": "System",
-            "id": "mail-1",
-            "time": 1234,
-            "receiver": "player-1",
-            "serverId": 55,
-            "attachments": [
-                {
-                    "loot": [
-                        { "Type": 1, "SubType": 9, "Value": 45000 }
-                    ]
-                }
-            ],
-            "body": {
-                "subParam": 11,
-                "subType": 29
-            }
-        });
-
-        let processed =
-            process_mail(MailType::SystemKaharTreasure, &payload).expect("process kahar treasure");
-        let metadata = processed.sections().get("metadata").expect("metadata section");
-        let loot = processed
-            .sections()
-            .get("loot")
-            .and_then(rokbattles_mail_sdk::Section::array)
-            .expect("loot section");
-
-        assert_eq!(metadata.fields()["mail_id"], json!("mail-1"));
-        assert_eq!(loot[0], json!({"type": 1, "sub_type": 9, "value": 45000}));
-    }
-
-    #[cfg(feature = "processors")]
-    #[test]
-    fn process_mail_dispatches_event_member_loot_report() {
-        let payload = json!({
-            "type": "EventMemberLootReport",
-            "id": "mail-1",
-            "time": 1234,
-            "receiver": "player-1",
-            "serverId": 55,
-            "body": { "content": {
-                "EventName": "GVE",
-                "subTitle": "Bladefist Andaal Has Been Defeated",
-                "infos": [{
-                    "playerId": 7,
-                    "name": "Player",
-                    "avatar": null,
-                    "loots": [{ "Type": 2, "SubType": 3, "Value": 4 }]
-                }]
-            }}
-        });
-        let processed =
-            process_mail(MailType::EventMemberLootReport, &payload).expect("process GVE report");
-        assert_eq!(processed.sections()["boss"].fields()["id"], json!(30001));
-        assert_eq!(
-            processed.sections()["participants"].array().expect("participants")[0]["player_id"],
-            json!(7)
+            collections,
+            [
+                "mails_battle",
+                "mails_duelbattle2",
+                "mails_alliance_aoobattleresults",
+                "mails_alliance_aoobattleinfo",
+                "mails_alliance_aooindividualresults",
+            ]
         );
     }
 }

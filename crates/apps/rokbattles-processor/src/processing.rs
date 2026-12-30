@@ -10,12 +10,17 @@ use std::{
 
 use futures::stream::TryStreamExt;
 use mongodb::bson::{Bson, DateTime, Document, oid::ObjectId};
-use rokbattles_mail_registry::{MailType, normalize_mail_root, process_mail};
+use rokbattles_mail_registry::{MailProcessing, MailType, normalize_mail_root, process_mail};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tracing::{debug, error, info};
 
-use crate::{config::Config, cpu_pool::CpuPool, error::ProcessorError, storage::Storage};
+use crate::{
+    config::Config,
+    cpu_pool::CpuPool,
+    error::ProcessorError,
+    storage::{STATUS_MIGRATED, STATUS_PROCESSED, Storage},
+};
 
 #[derive(Debug)]
 struct RawMail {
@@ -36,7 +41,13 @@ struct PreparedMail {
     checksum: String,
     size: i64,
     mail_type: MailType,
-    document: Document,
+    output: PreparedOutput,
+}
+
+#[derive(Debug, PartialEq)]
+enum PreparedOutput {
+    Processed { collection: &'static str, document: Document },
+    Migrated,
 }
 
 #[derive(Debug)]
@@ -47,7 +58,7 @@ struct ObservedVersion {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProcessOutcome {
-    Processed,
+    Completed,
     Stale,
 }
 
@@ -72,12 +83,12 @@ async fn process_batch(
     cpu_pool: &CpuPool,
 ) -> Result<usize, ProcessorError> {
     let cursor = storage.find_pending(config.batch_size).await?;
-    let processed = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(AtomicUsize::new(0));
 
     cursor
         .try_for_each_concurrent(config.concurrency, |doc| {
             let storage = storage.clone();
-            let processed = Arc::clone(&processed);
+            let completed = Arc::clone(&completed);
             async move {
                 let mail_id = doc
                     .get_document("mail")
@@ -117,8 +128,8 @@ async fn process_batch(
                             error!(error = %error, "processing mail failed");
                         }
                     }
-                    Ok(ProcessOutcome::Processed) => {
-                        processed.fetch_add(1, Ordering::Relaxed);
+                    Ok(ProcessOutcome::Completed) => {
+                        completed.fetch_add(1, Ordering::Relaxed);
                     }
                     Ok(ProcessOutcome::Stale) => {}
                 }
@@ -127,14 +138,14 @@ async fn process_batch(
         })
         .await?;
 
-    let processed_count = processed.load(Ordering::Relaxed);
-    if processed_count > 0 {
-        info!(processed_count, "processed mails");
+    let completed_count = completed.load(Ordering::Relaxed);
+    if completed_count > 0 {
+        info!(completed_count, "completed queued mails");
     } else {
         debug!("no pending mails");
     }
 
-    Ok(processed_count)
+    Ok(completed_count)
 }
 
 async fn process_document(
@@ -144,29 +155,37 @@ async fn process_document(
 ) -> Result<ProcessOutcome, ProcessorError> {
     let prepared = cpu_pool.run(move || prepare_document(doc)).await?;
 
-    storage
-        .upsert_processed(
-            prepared.mail_type,
-            &prepared.mail_id,
-            &prepared.checksum,
-            prepared.size,
-            prepared.document,
-        )
-        .await?;
+    let status = match prepared.output {
+        PreparedOutput::Processed { collection, document } => {
+            storage
+                .upsert_processed(
+                    collection,
+                    &prepared.mail_id,
+                    &prepared.checksum,
+                    prepared.size,
+                    document,
+                )
+                .await?;
+            STATUS_PROCESSED
+        }
+        PreparedOutput::Migrated => STATUS_MIGRATED,
+    };
 
-    let now = DateTime::now();
-    if !storage.mark_processed(&prepared.id, &prepared.checksum, prepared.size, now).await? {
+    if !storage
+        .mark_completed(&prepared.id, &prepared.checksum, prepared.size, status, DateTime::now())
+        .await?
+    {
         debug!(mail_id = %prepared.mail_id, "mail changed while it was being processed");
         return Ok(ProcessOutcome::Stale);
     }
-    debug!(mail_id = %prepared.mail_id, status = %prepared.status, mail_type = %prepared.mail_type, "processed mail");
+    debug!(mail_id = %prepared.mail_id, previous_status = %prepared.status, status, mail_type = %prepared.mail_type, "completed queued mail");
 
-    Ok(ProcessOutcome::Processed)
+    Ok(ProcessOutcome::Completed)
 }
 
 fn prepare_document(doc: Document) -> Result<PreparedMail, ProcessorError> {
     let raw = parse_raw_mail(doc)?;
-    let (mail_type, document) = prepare_processed_document(&raw)?;
+    let (mail_type, output) = prepare_output(&raw)?;
     // Compressed input and decode intermediates are dropped on the CPU worker.
     Ok(PreparedMail {
         id: raw.id,
@@ -175,16 +194,24 @@ fn prepare_document(doc: Document) -> Result<PreparedMail, ProcessorError> {
         checksum: raw.checksum,
         size: raw.size,
         mail_type,
-        document,
+        output,
     })
 }
 
-fn prepare_processed_document(raw: &RawMail) -> Result<(MailType, Document), ProcessorError> {
+fn prepare_output(raw: &RawMail) -> Result<(MailType, PreparedOutput), ProcessorError> {
     let decoded = decode_mail_binary(raw)?;
     let root = normalize_mail_root(&decoded).ok_or_else(|| {
         ProcessorError::InvalidMailPayload("mail payload must be an object".to_string())
     })?;
     let mail_type = extract_mail_type(root)?;
+    // Legacy queue records carry no type, so requeued reports still need decoding.
+    let collection = match mail_type.processing() {
+        MailProcessing::Process(collection) => collection,
+        MailProcessing::Migrated => return Ok((mail_type, PreparedOutput::Migrated)),
+        MailProcessing::Unprocessable => {
+            return Err(ProcessorError::UnsupportedMailType(mail_type.to_string()));
+        }
+    };
     let processed = process_mail(mail_type, root)?;
 
     let mut processed_doc = mongodb::bson::to_document(&processed)?;
@@ -193,7 +220,7 @@ fn prepare_processed_document(raw: &RawMail) -> Result<(MailType, Document), Pro
         .map_err(|_error| ProcessorError::MissingProcessedMetadata)?;
     metadata.insert("source_checksum", raw.checksum.clone());
     metadata.insert("source_size", raw.size);
-    Ok((mail_type, processed_doc))
+    Ok((mail_type, PreparedOutput::Processed { collection, document: processed_doc }))
 }
 
 fn should_mark_error(error: &ProcessorError) -> bool {
@@ -278,9 +305,6 @@ fn observed_version(doc: &Document) -> ObservedVersion {
 
 fn extract_mail_type(root: &Value) -> Result<MailType, ProcessorError> {
     if let Some(mail_type) = rokbattles_mail_registry::detect_mail_type(root) {
-        if !mail_type.is_processable() {
-            return Err(ProcessorError::UnsupportedMailType(mail_type.to_string()));
-        }
         return Ok(mail_type);
     }
 
@@ -584,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn compressed_samples_run_through_every_registered_processor() {
+    fn compressed_samples_only_produce_reports_for_active_processors() {
         let samples: &[(&[u8], MailType)] = &[
             (
                 include_bytes!(
@@ -693,14 +717,18 @@ mod tests {
 
         for (bytes, expected_type) in samples {
             let raw = raw_mail_from_bytes(bytes);
-            let (mail_type, processed) =
-                prepare_processed_document(&raw).expect("process compressed sample");
+            let (mail_type, output) = prepare_output(&raw).expect("classify compressed sample");
             assert_eq!(mail_type, *expected_type);
-            assert_eq!(
-                processed.get_document("metadata").unwrap().get_i64("source_size").unwrap(),
-                raw.size
-            );
-            let metadata = processed.get_document("metadata").unwrap();
+            let MailProcessing::Process(expected_collection) = mail_type.processing() else {
+                assert_eq!(output, PreparedOutput::Migrated, "{mail_type}");
+                continue;
+            };
+            let PreparedOutput::Processed { collection, document } = output else {
+                panic!("expected processed report for {mail_type}");
+            };
+            assert_eq!(collection, expected_collection);
+            let metadata = document.get_document("metadata").unwrap();
+            assert_eq!(metadata.get_i64("source_size").unwrap(), raw.size);
             assert_eq!(metadata.get_str("source_checksum").unwrap(), raw.checksum);
         }
     }
@@ -747,11 +775,11 @@ mod tests {
             );
 
             let raw = raw_mail_from_bytes(&bytes);
-            let (_, expected_bson) = prepare_processed_document(&raw).unwrap();
+            let (_, expected_bson) = prepare_output(&raw).unwrap();
             let document = document_from_raw(&raw);
             let prepared = pool.run(move || prepare_document(document)).await.unwrap();
             assert_eq!(prepared.mail_type, mail_type);
-            assert_eq!(prepared.document, expected_bson, "BSON differs for {}", input.display());
+            assert_eq!(prepared.output, expected_bson, "BSON differs for {}", input.display());
             assert_eq!(prepared.id, raw.id);
             assert_eq!(prepared.mail_id, raw.mail_id);
             assert_eq!(prepared.checksum, raw.checksum);
@@ -771,36 +799,73 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    #[ignore = "requires disposable local MongoDB on port 27047"]
-    async fn duplicate_and_late_workers_preserve_the_current_gathering_report() {
-        use std::{num::NonZeroUsize, time::Duration};
-
-        use crate::storage::{STATUS_PROCESSED, STATUS_REPROCESS};
-
-        let uri = "mongodb://127.0.0.1:27047/?directConnection=true&serverSelectionTimeoutMS=2000";
+    async fn local_queue() -> (Config, mongodb::Database) {
+        let uri = std::env::var("MONGODB_TEST_URI").expect("set MONGODB_TEST_URI");
         let config = Config {
-            mongo_uri: uri.into(),
+            mongo_uri: uri.clone(),
             batch_size: 2,
             concurrency: 2,
-            cpu_concurrency: NonZeroUsize::MIN,
-            idle_sleep: Duration::ZERO,
+            cpu_concurrency: std::num::NonZeroUsize::MIN,
+            idle_sleep: std::time::Duration::ZERO,
         };
         let client = mongodb::Client::with_uri_str(uri).await.expect("local client");
-        let db = client.database(&format!("processor_versions_{}", ObjectId::new()));
+        (config, client.database(&format!("processor_test_{}", ObjectId::new())))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn pending_and_requeued_raw_reports_finish_without_processed_collections() {
+        let (config, db) = local_queue().await;
+        let storage = Storage::new(db.clone());
+        storage.ensure_indexes().await.unwrap();
+        let pool = CpuPool::new(config.cpu_concurrency);
         let raw = db.collection::<Document>("g_rok_mails");
-        let reports = db.collection::<Document>(MailType::Rss.collection_name());
+        let pending = raw_mail_from_bytes(include_bytes!(
+            "../../../../samples/Rss/Persistent.Mail.118801516499340535"
+        ));
+        let mut requeued = raw_mail_from_bytes(include_bytes!(
+            "../../../../samples/System/Persistent.Mail.42958958179098346522"
+        ));
+        requeued.mail_id = "mail-2".into();
+        requeued.status = crate::storage::STATUS_REPROCESS.into();
+        let first = document_from_raw(&pending);
+        let mut second = document_from_raw(&requeued);
+        let previous = DateTime::from_millis(1234);
+        second.insert("processedAt", previous);
+        raw.insert_many([first.clone(), second]).await.unwrap();
+
+        assert_eq!(process_batch(&storage, &config, &pool).await.unwrap(), 2);
+        assert_eq!(process_document(&storage, &pool, first).await.unwrap(), ProcessOutcome::Stale);
+        assert_eq!(process_batch(&storage, &config, &pool).await.unwrap(), 0);
+        assert_eq!(raw.count_documents(doc! {"status": STATUS_MIGRATED}).await.unwrap(), 2);
+        assert_eq!(raw.count_documents(doc! {"processedAt": {"$exists": true}}).await.unwrap(), 1);
+        assert_eq!(
+            raw.count_documents(doc! {"_id": requeued.id, "processedAt": previous}).await.unwrap(),
+            1
+        );
+        let names = db.list_collection_names().await.unwrap();
+        // Only the queue, Battle, DuelBattle2, and three Alliance collections.
+        assert_eq!(names.len(), 6, "{names:?}");
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn duplicate_and_late_workers_preserve_the_current_duel_report() {
+        use crate::storage::STATUS_REPROCESS;
+        let (config, db) = local_queue().await;
+        let raw = db.collection::<Document>("g_rok_mails");
+        let reports = db.collection::<Document>("mails_duelbattle2");
         let storage = Storage::new(db.clone());
         storage.ensure_indexes().await.expect("indexes");
         let pool = CpuPool::new(config.cpu_concurrency);
 
-        let mut input = json!({
-            "id": "mail-1", "time": 1234, "receiver": "player_42", "serverId": 55, "type": "Rss",
-            "body": { "content": {
-                "ResType": 2, "ResValue": 10, "talentAdd": 1, "Time": 1234, "Level": 8,
-                "Pos": { "X": 7, "Y": 9 }
-            }}
-        });
+        let mut input = rokbattles_mail_codec::decode(include_bytes!(
+            "../../../../samples/DuelBattle2/Persistent.Mail.4198599176618253831"
+        ))
+        .expect("duel sample");
+        input["id"] = json!("mail-1");
+        input["receiver"] = json!("player_1");
         let original = raw_mail_from_bytes(&rokbattles_mail_codec::encode(&input).expect("encode"));
         raw.insert_one(document_from_raw(&original)).await.expect("pending");
         // Two workers can observe the same source before either acknowledges it.
@@ -820,8 +885,7 @@ mod tests {
         assert_eq!(process_batch(&storage, &config, &pool).await.expect("empty poll"), 0);
 
         // Queue a larger replacement and let the old worker finish last.
-        input["body"]["content"]["ResValue"] = json!(20);
-        input["body"]["content"]["ResCollectCrystal"] = json!(5);
+        input["receiver"] = json!("player_12345678");
         let mut current =
             raw_mail_from_bytes(&rokbattles_mail_codec::encode(&input).expect("encode"));
         current.id = original.id;
@@ -853,10 +917,7 @@ mod tests {
         let metadata = report.get_document("metadata").expect("metadata");
         assert_eq!(metadata.get_str("source_checksum").expect("checksum"), current.checksum);
         assert_eq!(metadata.get_i64("source_size").expect("size"), current.size);
-        assert_eq!(
-            report.get_document("rss").expect("rss").get_i64("rss_value").expect("amount"),
-            20
-        );
+        assert_eq!(metadata.get_str("mail_receiver").unwrap(), "player_12345678");
         db.drop().await.expect("remove test database");
     }
 
@@ -997,10 +1058,10 @@ mod tests {
     }
 
     #[test]
-    fn prepare_processed_document_rejects_non_object_root() {
+    fn prepare_output_rejects_non_object_root() {
         let bytes = native_file(&[0x01, 1]);
         let raw = raw_mail_from_bytes(&bytes);
-        let error = prepare_processed_document(&raw).unwrap_err();
+        let error = prepare_output(&raw).unwrap_err();
         assert!(should_mark_error(&error));
         assert!(matches!(error, ProcessorError::InvalidMailPayload(_)));
     }
@@ -1074,7 +1135,8 @@ mod tests {
             (json!({"type": "scoutreport"}), "ScoutReport"),
             (json!({"type": "System", "body": {"subType": 26}}), "SystemBundle"),
         ] {
-            let error = extract_mail_type(&root).unwrap_err();
+            let raw = raw_mail_from_bytes(&rokbattles_mail_codec::encode(&root).unwrap());
+            let error = prepare_output(&raw).unwrap_err();
             assert!(should_mark_error(&error));
             assert!(
                 matches!(error, ProcessorError::UnsupportedMailType(label) if label == expected)

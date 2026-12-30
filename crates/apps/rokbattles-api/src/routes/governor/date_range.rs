@@ -1,10 +1,7 @@
-use mongodb::bson::{DateTime, Document};
+use mongodb::bson::{DateTime, Document, doc};
 use rustc_hash::FxHashMap;
 
-use crate::{
-    error::ApiError,
-    time_utils::{build_mail_time_match, date_key_utc},
-};
+use crate::{error::ApiError, time_utils::date_key_utc};
 
 const ONE_DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
@@ -17,8 +14,11 @@ pub(crate) struct GovernorDateRange {
 }
 
 impl GovernorDateRange {
-    pub fn build_mail_time_match(&self) -> Document {
-        build_mail_time_match(self.start_millis, self.end_millis)
+    pub fn build_raw_mail_time_match(&self) -> Document {
+        doc! { "time": {
+            "$gte": self.start_millis.saturating_mul(1_000),
+            "$lt": self.end_millis.saturating_mul(1_000),
+        } }
     }
 }
 

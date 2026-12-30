@@ -38,9 +38,7 @@ pub async fn get(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
-    let mails = stream_resources_mails(&state, &mail_receiver, &time_match).await?;
+    let mails = stream_resources_mails(&state.reports_store, governor_id, &request.range).await?;
 
     let aggregated = aggregate_resources(mails, &request.range).await?;
     let response = ResourcesResponse {

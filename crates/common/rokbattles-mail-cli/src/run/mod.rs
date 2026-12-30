@@ -96,90 +96,42 @@ mod tests {
     }
 
     #[test]
-    fn run_processes_unclaimed_kahar_treasure_sample() {
+    fn migrated_mail_only_writes_decoded_json() {
         let input_dir = tempfile::tempdir().expect("input dir");
         let output_dir = tempfile::tempdir().expect("output dir");
-        let file_name = "Persistent.Mail.42958958179098346522";
-        let sample_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../samples/System");
-        fs::copy(sample_dir.join(file_name), input_dir.path().join(file_name))
-            .expect("copy unclaimed Kahar treasure sample");
-
-        run(&Config {
-            input_dir: input_dir.path().to_path_buf(),
-            output_dir: output_dir.path().to_path_buf(),
-            pretty: true,
-        })
-        .expect("decode and process unclaimed Kahar treasure");
-
-        let processed_name = format!("{file_name}-processed.json");
-        let processed: serde_json::Value = serde_json::from_slice(
-            &fs::read(output_dir.path().join(&processed_name)).expect("read processed output"),
-        )
-        .expect("parse processed output");
-        let expected: serde_json::Value = serde_json::from_slice(
-            &fs::read(sample_dir.join(processed_name)).expect("read expected Kahar rewards"),
-        )
-        .expect("parse expected Kahar rewards");
-
-        assert_eq!(processed, expected);
-    }
-
-    #[test]
-    fn run_decodes_and_processes_ghost_cav_kill_bar_sample() {
-        let input_dir = tempfile::tempdir().expect("input dir");
-        let output_dir = tempfile::tempdir().expect("output dir");
-        let file_name = "Persistent.Mail.13411379179417835931";
-        let sample_dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../samples/GhostCavKillBar");
-        fs::copy(sample_dir.join(file_name), input_dir.path().join(file_name))
-            .expect("copy sample");
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../samples");
+        let fixtures = [
+            ("Rss", "Persistent.Mail.118801516499340535"),
+            ("CarriageSentReport", "Persistent.Mail.514413917806539823"),
+            ("System", "Persistent.Mail.42958958179098346522"),
+            ("GhostCavKillBar", "Persistent.Mail.13411379179417835931"),
+            ("System", "Persistent.Mail.49147831179110293022"),
+            ("System", "Persistent.Mail.6603502177237171628"),
+            ("EventMemberLootReport", "Persistent.Mail.28722408178369207531"),
+            ("KillEliteBarReport", "Persistent.Mail.58081597179130534931"),
+            ("BarCanyonKillBoss", "Persistent.Mail.83062859177409782917"),
+        ];
+        for (category, name) in fixtures {
+            fs::copy(samples.join(category).join(name), input_dir.path().join(name))
+                .expect("copy sample");
+        }
         let summary = run(&Config {
             input_dir: input_dir.path().to_path_buf(),
             output_dir: output_dir.path().to_path_buf(),
             pretty: true,
         })
-        .expect("decode and process sample");
-        assert_eq!(summary.decoded_files, 1);
-        for suffix in [".json", "-processed.json"] {
-            let name = format!("{file_name}{suffix}");
-            let actual: serde_json::Value = serde_json::from_slice(
-                &fs::read(output_dir.path().join(&name)).expect("read output"),
-            )
-            .expect("parse output");
-            let expected: serde_json::Value =
-                serde_json::from_slice(&fs::read(sample_dir.join(name)).expect("read fixture"))
-                    .expect("parse fixture");
-            assert_eq!(actual, expected);
+        .expect("decode samples");
+        assert_eq!(summary.decoded_files, fixtures.len());
+        let read = |path: &Path| {
+            serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap()
+        };
+        for (category, name) in fixtures {
+            assert_eq!(
+                read(&output_dir.path().join(format!("{name}.json"))),
+                read(&samples.join(category).join(format!("{name}.json")))
+            );
+            assert!(!output_dir.path().join(format!("{name}-processed.json")).exists());
         }
-    }
-
-    #[test]
-    fn run_processes_kau_karuak_reward_sample() {
-        let input_dir = tempfile::tempdir().expect("input dir");
-        let output_dir = tempfile::tempdir().expect("output dir");
-        let file_name = "Persistent.Mail.49147831179110293022";
-        let sample_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../samples/System");
-        fs::copy(sample_dir.join(file_name), input_dir.path().join(file_name))
-            .expect("copy Kau Karuak reward sample");
-
-        run(&Config {
-            input_dir: input_dir.path().to_path_buf(),
-            output_dir: output_dir.path().to_path_buf(),
-            pretty: true,
-        })
-        .expect("decode and process Kau Karuak reward");
-
-        let processed_name = format!("{file_name}-processed.json");
-        let processed: serde_json::Value = serde_json::from_slice(
-            &fs::read(output_dir.path().join(&processed_name)).expect("read processed output"),
-        )
-        .expect("parse processed output");
-        let expected: serde_json::Value = serde_json::from_slice(
-            &fs::read(sample_dir.join(processed_name)).expect("read expected Kau Karuak rewards"),
-        )
-        .expect("parse expected Kau Karuak rewards");
-
-        assert_eq!(processed, expected);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
 };
-use rokbattles_api::db::ReportsStore;
+use rokbattles_api::db::{ReportsStore, raw_loot::LootSource};
 use rokbattles_bson::{bson_to_i32_exact as bson_to_i32, nested_value as nested_bson};
 use serde::ser::Error as _;
 
@@ -72,24 +72,12 @@ async fn read_observed_baulur_reports(
     cutoff_mail_time: i64,
 ) -> Result<(BTreeMap<i32, KindStats>, BaulurPrecomputeStats), JobsError> {
     let mut cursor = source
-        .aggregate([
-            doc! { "$match": {
-                "npc.type": { "$in": BAULUR_TARGET_KINDS.to_vec() },
-                "metadata.mail_time": { "$gte": cutoff_mail_time },
-            } },
-            doc! { "$project": {
-                "_id": 0,
-                "metadata.mail_time": 1,
-                "metadata.server_id": 1,
-                "npc.type": 1,
-                "npc.location": 1,
-                "participants.player_id": 1,
-                "participants.damage_rate": 1,
-                "participants.loot": 1,
-            } },
-            doc! { "$sort": { "metadata.mail_time": 1 } },
-        ])
-        .allow_disk_use(true)
+        .find(doc! {
+            "body.content.npcType": { "$in": BAULUR_TARGET_KINDS.to_vec() },
+            "time": { "$gte": cutoff_mail_time },
+        })
+        .sort(doc! { "time": 1 })
+        .projection(LootSource::Npc.projection())
         .await?;
     let mut aggregate: BTreeMap<i32, KindStats> =
         BAULUR_TARGET_KINDS.into_iter().map(|kind| (kind, KindStats::default())).collect();

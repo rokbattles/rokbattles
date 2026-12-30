@@ -5,80 +5,38 @@ use mongodb::{
     bson::{Bson, DateTime, Document, doc, oid::ObjectId},
     options::{FindOptions, IndexOptions},
 };
-use rokbattles_mail_registry::MailType;
-
-use crate::error::ProcessorError;
+use rokbattles_mail_registry::{MailProcessing, MailType};
 
 pub const STATUS_PENDING: &str = "pending";
 pub const STATUS_REPROCESS: &str = "reprocess";
 pub const STATUS_PROCESSED: &str = "processed";
+pub const STATUS_MIGRATED: &str = "migrated";
 pub const STATUS_ERROR: &str = "error";
 
 /// Typed access to raw and processed mail collections.
 #[derive(Debug, Clone)]
 pub struct Storage {
     raw: Collection<Document>,
-    battle: Collection<Document>,
-    duelbattle2: Collection<Document>,
-    barcanyonkillboss: Collection<Document>,
-    killelitebarreport: Collection<Document>,
-    ghostcavkillbar: Collection<Document>,
-    eventmemberlootreport: Collection<Document>,
-    rss: Collection<Document>,
-    carriage_sent_report: Collection<Document>,
-    system_barbarianfort: Collection<Document>,
-    system_kahartreasure: Collection<Document>,
-    system_kaukaruak: Collection<Document>,
-    alliance_aoobattleresults: Collection<Document>,
-    alliance_aoobattleinfo: Collection<Document>,
-    alliance_aooindividualresults: Collection<Document>,
+    db: mongodb::Database,
 }
 
 impl Storage {
     /// Create storage helpers for the configured database.
     pub fn new(db: mongodb::Database) -> Self {
-        Self {
-            raw: db.collection("g_rok_mails"),
-            battle: db.collection(MailType::Battle.collection_name()),
-            duelbattle2: db.collection(MailType::DuelBattle2.collection_name()),
-            barcanyonkillboss: db.collection(MailType::BarCanyonKillBoss.collection_name()),
-            killelitebarreport: db.collection(MailType::KillEliteBarReport.collection_name()),
-            ghostcavkillbar: db.collection(MailType::GhostCavKillBar.collection_name()),
-            eventmemberlootreport: db.collection(MailType::EventMemberLootReport.collection_name()),
-            rss: db.collection(MailType::Rss.collection_name()),
-            carriage_sent_report: db.collection(MailType::CarriageSentReport.collection_name()),
-            system_barbarianfort: db.collection(MailType::SystemBarbarianFort.collection_name()),
-            system_kahartreasure: db.collection(MailType::SystemKaharTreasure.collection_name()),
-            system_kaukaruak: db.collection(MailType::SystemKauKaruak.collection_name()),
-            alliance_aoobattleresults: db
-                .collection(MailType::AllianceAOOBattleResults.collection_name()),
-            alliance_aoobattleinfo: db
-                .collection(MailType::AllianceAOOBattleInfo.collection_name()),
-            alliance_aooindividualresults: db
-                .collection(MailType::AllianceAOOIndividualResults.collection_name()),
-        }
+        Self { raw: db.collection("g_rok_mails"), db }
     }
 
-    /// Ensure required indexes exist.
+    /// Ensure indexes only on the queue and the remaining processed collections.
     pub async fn ensure_indexes(&self) -> mongodb::error::Result<()> {
         self.raw.create_index(source_queue_index()).await?;
-
-        let mail_id_index = processed_mail_id_index();
-        self.battle.create_index(mail_id_index.clone()).await?;
-        self.duelbattle2.create_index(mail_id_index.clone()).await?;
-        self.barcanyonkillboss.create_index(mail_id_index.clone()).await?;
-        self.killelitebarreport.create_index(mail_id_index.clone()).await?;
-        self.ghostcavkillbar.create_index(mail_id_index.clone()).await?;
-        self.eventmemberlootreport.create_index(mail_id_index.clone()).await?;
-        self.rss.create_index(mail_id_index.clone()).await?;
-        self.carriage_sent_report.create_index(mail_id_index.clone()).await?;
-        self.system_barbarianfort.create_index(mail_id_index.clone()).await?;
-        self.system_kahartreasure.create_index(mail_id_index.clone()).await?;
-        self.system_kaukaruak.create_index(mail_id_index.clone()).await?;
-        self.alliance_aoobattleresults.create_index(mail_id_index.clone()).await?;
-        self.alliance_aoobattleinfo.create_index(mail_id_index.clone()).await?;
-        self.alliance_aooindividualresults.create_index(mail_id_index).await?;
-
+        for mail_type in MailType::ALL {
+            if let MailProcessing::Process(collection) = mail_type.processing() {
+                self.db
+                    .collection::<Document>(collection)
+                    .create_index(processed_mail_id_index())
+                    .await?;
+            }
+        }
         Ok(())
     }
 
@@ -95,57 +53,34 @@ impl Storage {
     /// Replace (or insert) the processed document for a mail.
     pub async fn upsert_processed(
         &self,
-        mail_type: MailType,
+        collection: &str,
         mail_id: &str,
         source_checksum: &str,
         source_size: i64,
         doc: Document,
-    ) -> Result<(), ProcessorError> {
-        let collection = match mail_type {
-            MailType::Battle => &self.battle,
-            MailType::DuelBattle2 => &self.duelbattle2,
-            MailType::BarCanyonKillBoss => &self.barcanyonkillboss,
-            MailType::KillEliteBarReport => &self.killelitebarreport,
-            MailType::GhostCavKillBar => &self.ghostcavkillbar,
-            MailType::EventMemberLootReport => &self.eventmemberlootreport,
-            MailType::Rss => &self.rss,
-            MailType::CarriageSentReport => &self.carriage_sent_report,
-            MailType::SystemBarbarianFort => &self.system_barbarianfort,
-            MailType::SystemKaharTreasure => &self.system_kahartreasure,
-            MailType::SystemKauKaruak => &self.system_kaukaruak,
-            MailType::AllianceAOOBattleResults => &self.alliance_aoobattleresults,
-            MailType::AllianceAOOBattleInfo => &self.alliance_aoobattleinfo,
-            MailType::AllianceAOOIndividualResults => &self.alliance_aooindividualresults,
-            MailType::ScoutReport | MailType::SystemBundle => {
-                return Err(ProcessorError::UnsupportedMailType(mail_type.to_string()));
-            }
-        };
-
+    ) -> mongodb::error::Result<()> {
+        let collection = self.db.collection::<Document>(collection);
         let update = processed_update_pipeline(source_checksum, source_size, doc);
         collection.update_one(doc! { "metadata.mail_id": mail_id }, update).upsert(true).await?;
         Ok(())
     }
 
-    /// Mark a raw mail version as processed if it is still current.
-    pub async fn mark_processed(
+    /// Finish a queued version only if its contents and status are still current.
+    pub async fn mark_completed(
         &self,
         id: &ObjectId,
         checksum: &str,
         size: i64,
+        status: &str,
         now: DateTime,
     ) -> mongodb::error::Result<bool> {
+        let mut fields = doc! { "status": status, "updatedAt": now };
+        if status == STATUS_PROCESSED {
+            fields.insert("processedAt", now);
+        }
         let result = self
             .raw
-            .update_one(
-                current_version_filter(id, checksum, size),
-                doc! {
-                    "$set": {
-                        "status": STATUS_PROCESSED,
-                        "processedAt": now,
-                        "updatedAt": now,
-                    }
-                },
-            )
+            .update_one(current_version_filter(id, checksum, size), doc! { "$set": fields })
             .await?;
         Ok(result.modified_count == 1)
     }

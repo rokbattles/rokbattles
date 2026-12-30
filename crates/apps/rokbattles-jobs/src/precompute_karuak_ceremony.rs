@@ -7,7 +7,7 @@ use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
 };
-use rokbattles_api::db::ReportsStore;
+use rokbattles_api::db::{ReportsStore, raw_loot::LootSource};
 use rokbattles_bson::nested_i64_exact as nested_i64;
 use serde::ser::Error as _;
 
@@ -70,23 +70,12 @@ async fn read_observed_reports(
     source: &Collection<Document>,
     cutoff_mail_time: i64,
 ) -> Result<(BTreeMap<i64, AggregateStats>, KaruakCeremonyPrecomputeStats), JobsError> {
+    let mut filter = LootSource::Karuak.filter();
+    filter.insert("time", doc! { "$gte": cutoff_mail_time });
     let mut cursor = source
-        .aggregate([
-            doc! { "$match": {
-                "boss.id": { "$in": BOSS_IDS.to_vec() },
-                "metadata.mail_time": { "$gte": cutoff_mail_time },
-            } },
-            doc! { "$project": {
-                "_id": 0,
-                "boss.id": 1,
-                "metadata.mail_time": 1,
-                "metadata.server_id": 1,
-                "participants.player_id": 1,
-                "participants.loot": 1,
-            } },
-            doc! { "$sort": { "metadata.mail_time": 1 } },
-        ])
-        .allow_disk_use(true)
+        .find(filter)
+        .sort(doc! { "time": 1 })
+        .projection(LootSource::Karuak.projection())
         .await?;
 
     let mut aggregates: BTreeMap<_, _> =
@@ -95,7 +84,7 @@ async fn read_observed_reports(
     let mut recent = RecentReports::new(ReportKey::parse);
 
     while let Some(next) = cursor.next().await {
-        let document = next?;
+        let Some(document) = LootSource::Karuak.resolve(next?) else { continue };
         stats.documents_read += 1;
 
         let Some(aggregate) =

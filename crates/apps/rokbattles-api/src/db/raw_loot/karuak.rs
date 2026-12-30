@@ -1,16 +1,14 @@
-//! Identifies a GVE boss from known localized names in `body.content.subTitle`.
-//!
-//! Names are matched as case-sensitive substrings, including historical aliases.
-//! The first matching boss in table order supplies the output `id`. Unknown
-//! subtitles return an extraction error rather than inventing a fallback ID.
+//! GVE reports identify the boss only in the localized subtitle.
 
-use rokbattles_mail_sdk::{ExtractError, Extractor, Section};
-use serde_json::Value;
-
-use crate::content::{require_content, require_string_field};
+pub(super) fn boss_id(subtitle: &str) -> Option<i64> {
+    BOSSES
+        .iter()
+        .find(|boss| boss.localized_names.iter().any(|name| subtitle.contains(name)))
+        .map(|boss| boss.id)
+}
 
 struct Boss {
-    id: u64,
+    id: i64,
     localized_names: &'static [&'static str],
 }
 
@@ -166,44 +164,8 @@ const BOSSES: &[Boss] = &[
     },
 ];
 
-/// Extracts the `boss` section using the rules in this module.
-#[derive(Debug, Default)]
-pub struct BossExtractor;
-
-impl BossExtractor {
-    /// Creates a stateless extractor.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Extractor for BossExtractor {
-    fn section(&self) -> &'static str {
-        "boss"
-    }
-
-    fn extract(&self, input: &Value) -> Result<Section, ExtractError> {
-        let content = require_content(input)?;
-        let subtitle = require_string_field(content, "subTitle")?;
-        // Match a name within localized sentence text, retaining case and punctuation.
-        let boss = BOSSES
-            .iter()
-            .find(|boss| boss.localized_names.iter().any(|name| subtitle.contains(name)))
-            .ok_or(ExtractError::InvalidFieldType {
-                field: "subTitle",
-                expected: "subtitle containing a known GVE alliance boss name",
-            })?;
-
-        let mut section = Section::new();
-        section.insert("id", Value::from(boss.id));
-        Ok(section)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use rokbattles_mail_sdk::Extractor;
-    use serde_json::json;
 
     use super::*;
 
@@ -217,9 +179,7 @@ mod tests {
             ("Ulusal Lider Por yenildi", 30005),
         ];
         for (subtitle, expected_id) in cases {
-            let input = json!({"body": {"content": {"subTitle": subtitle}}});
-            let section = BossExtractor::new().extract(&input).expect("known boss");
-            assert_eq!(section.fields()["id"], json!(expected_id));
+            assert_eq!(boss_id(subtitle), Some(expected_id));
         }
     }
 
@@ -233,15 +193,12 @@ mod tests {
             ("Solon Por Has Been Defeated", 30005),
         ];
         for (subtitle, expected_id) in cases {
-            let input = json!({"body": {"content": {"subTitle": subtitle}}});
-            let section = BossExtractor::new().extract(&input).expect("historical boss name");
-            assert_eq!(section.fields()["id"], json!(expected_id));
+            assert_eq!(boss_id(subtitle), Some(expected_id));
         }
     }
 
     #[test]
     fn rejects_unknown_boss() {
-        let input = json!({"body": {"content": {"subTitle": "Unknown defeated"}}});
-        BossExtractor::new().extract(&input).expect_err("unknown boss");
+        assert_eq!(boss_id("Unknown defeated"), None);
     }
 }
