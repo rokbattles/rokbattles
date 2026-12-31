@@ -61,12 +61,7 @@ type PlatformLayoutProps = {
 };
 
 type SidebarCategoryLabel =
-  | "Community"
-  | "Tools"
-  | "My Data"
-  | "Content Creators"
-  | "Developer Program"
-  | "Admin";
+  "Community" | "Tools" | "My Data" | "Content Creators" | "Developer Program" | "Admin";
 
 const fullWidthRoutes = new Set([
   "/combat-lab",
