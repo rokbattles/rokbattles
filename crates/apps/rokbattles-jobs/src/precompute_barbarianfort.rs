@@ -7,7 +7,7 @@ use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
 };
-use rokbattles_api::db::ReportsStore;
+use rokbattles_api::db::{ReportsStore, raw_loot::LootSource};
 use rokbattles_bson::{bson_to_i32_exact as bson_to_i32, nested_f64, nested_value as nested_bson};
 
 use crate::{
@@ -15,7 +15,6 @@ use crate::{
     loot::{LootKey, LootStats, build_loot_document, direct_i32, direct_i64, rate, usize_to_i64},
 };
 
-const SYSTEM_BARBARIAN_FORT_SUB_TYPE: i32 = 11;
 const BARBARIAN_FORT_SUB_PARAM: i32 = 1;
 const MARAUDER_ENCAMPMENT_SUB_PARAM: i32 = 3;
 const MOTTE_SUB_PARAM: i32 = 4;
@@ -33,7 +32,7 @@ pub async fn precompute_barbarian_fort_data(
     reports_store: &ReportsStore,
 ) -> Result<BarbarianFortPrecomputeStats, JobsError> {
     let (mut aggregate, mut stats) =
-        read_observed_fort_reports(reports_store.system_barbarian_fort_collection()).await?;
+        read_observed_fort_reports(reports_store.system_collection()).await?;
     let precomputed = reports_store.precomputed_barbarian_fort_collection();
     let refreshed_at = DateTime::now();
 
@@ -53,26 +52,8 @@ pub async fn precompute_barbarian_fort_data(
 async fn read_observed_fort_reports(
     source: &Collection<Document>,
 ) -> Result<(BTreeMap<TargetKey, LevelStats>, BarbarianFortPrecomputeStats), JobsError> {
-    let mut cursor = source
-        .find(doc! {
-            "body.sub_type": SYSTEM_BARBARIAN_FORT_SUB_TYPE,
-            "body.sub_param": {
-                "$in": [
-                    BARBARIAN_FORT_SUB_PARAM,
-                    MARAUDER_ENCAMPMENT_SUB_PARAM,
-                    MOTTE_SUB_PARAM,
-                ]
-            },
-        })
-        .projection(doc! {
-            "_id": 0,
-            "body.content.level": 1,
-            "body.content.tier": 1,
-            "body.content.percentage": 1,
-            "body.sub_param": 1,
-            "rewards": 1,
-        })
-        .await?;
+    let filter = LootSource::Fort.filter();
+    let mut cursor = source.find(filter).projection(LootSource::Fort.projection()).await?;
 
     let mut aggregate = target_catalog()
         .into_iter()
@@ -82,7 +63,7 @@ async fn read_observed_fort_reports(
 
     while let Some(next) = cursor.next().await {
         stats.documents_read += 1;
-        let document = next?;
+        let Some(document) = LootSource::Fort.resolve(next?) else { continue };
         if accumulate_report_document(&document, &mut aggregate) {
             stats.reports_counted += 1;
         }

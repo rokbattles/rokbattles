@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use self::{auth::KdmtAuthorization, cursor::Cursor};
 use crate::{
-    db::{ReportsStore, exclude_test_reports_filter},
+    db::{
+        ReportsStore, battle_loot, exclude_test_reports_filter,
+        raw_loot::{LootSource, feed_metadata},
+    },
     error::ApiError,
     state::AppState,
 };
@@ -66,14 +69,51 @@ impl Feed {
 
     fn collection(self, store: &ReportsStore) -> &Collection<Document> {
         match self {
-            Self::Battles | Self::Barbarians => store.battle_collection(),
+            Self::Battles => store.battle_collection(),
+            Self::Barbarians => store.raw_battle_collection(),
             Self::Resources => store.rss_collection(),
-            Self::BarbarianForts => store.system_barbarian_fort_collection(),
+            Self::BarbarianForts | Self::KaharsTreasure => store.system_collection(),
             Self::Baulurs => store.barcanyonkillboss_collection(),
             Self::KaruakCeremony => store.event_member_loot_report_collection(),
-            Self::KaharsTreasure => store.system_kahar_treasure_collection(),
             Self::EliteBarbarians => store.kill_elite_bar_report_collection(),
         }
+    }
+
+    fn loot_source(self) -> Option<LootSource> {
+        match self {
+            Self::BarbarianForts => Some(LootSource::Fort),
+            Self::KaharsTreasure => Some(LootSource::Kahar),
+            Self::Baulurs | Self::EliteBarbarians => Some(LootSource::Npc),
+            Self::KaruakCeremony => Some(LootSource::Karuak),
+            _ => None,
+        }
+    }
+
+    fn projection(self, player_id: Option<i64>) -> Document {
+        if let (Some(source), Some(id)) = (self.loot_source(), player_id) {
+            return source.feed_projection(id);
+        }
+        if self == Self::Resources {
+            let mut projection = feed_metadata();
+            projection.insert(
+                "rss",
+                doc! {
+                    "rss_type": "$body.content.ResType",
+                    "rss_value": "$body.content.ResValue",
+                    "rss_bonus": "$body.content.talentAdd",
+                    "crystals_gain": { "$ifNull": ["$body.content.ResCollectCrystal", 0] },
+                    "level": "$body.content.Level",
+                    "time": "$body.content.Time",
+                    "pos": { "x": "$body.content.Pos.X", "y": "$body.content.Pos.Y" },
+                },
+            );
+            return projection;
+        }
+        if self == Self::Barbarians {
+            // The full report serializer consumes the complete raw Battle.
+            return Document::new();
+        }
+        doc! { "metadata.source_checksum": 0, "metadata.source_size": 0 }
     }
 
     fn has_participants(self) -> bool {
@@ -208,8 +248,15 @@ fn report_filter(
     after: Option<ObjectId>,
     now: i64,
 ) -> Document {
-    let mut filter = exclude_test_reports_filter();
-    filter.extend(time_filter(now));
+    let mut filter = if feed == Feed::Battles {
+        let mut filter = exclude_test_reports_filter();
+        filter.extend(time_filter(now));
+        filter
+    } else {
+        let mut filter = feed.loot_source().map(LootSource::filter).unwrap_or_default();
+        filter.insert("time", doc! { "$gte": (now - WINDOW_MILLIS) * 1000, "$lte": now * 1000 });
+        filter
+    };
 
     filter
         .insert("_id", after.map_or_else(|| doc! { "$type": "objectId" }, |id| doc! { "$gt": id }));
@@ -221,16 +268,16 @@ fn report_filter(
             player_id.map_or_else(|| Bson::Document(doc! { "$gt": 0 }), Bson::Int64),
         );
     } else if let Some(player_id) = player_id {
-        filter.insert("metadata.mail_receiver", format!("player_{player_id}"));
+        filter.insert("receiver", format!("player_{player_id}"));
 
         if feed.has_participants() {
-            filter.insert("participants.player_id", player_id);
+            filter.insert("body.content.infos.playerId", player_id);
         }
 
         if feed == Feed::Barbarians {
-            filter.insert("sender.player_id", player_id);
-            filter.insert("sender.kingdom_id", KINGDOM_ID);
-            filter.insert("opponents.npc.loot.0", doc! { "$exists": true });
+            filter.extend(battle_loot::reward_filter());
+            filter.insert("body.content.SelfChar.PId", player_id);
+            filter.insert("body.content.SelfChar.COSId", KINGDOM_ID);
         }
     }
 
@@ -250,37 +297,44 @@ async fn fetch_page(
         ensure_membership(store, player_id, now).await?;
     }
 
-    let mut items: Vec<Document> = feed
+    let mut query = feed
         .collection(store)
         .find(report_filter(feed, request.player_id, after, now))
         .sort(doc! { "_id": 1 })
-        .limit(i64::from(request.size) + 1)
-        .projection(doc! { "metadata.source_checksum": 0, "metadata.source_size": 0 })
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .try_collect()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-
-    let has_more = items.len() > request.size as usize;
-    items.truncate(request.size as usize);
-
+        .projection(feed.projection(request.player_id));
+    // Localized or malformed reports may be skipped before filling a page.
+    if !matches!(feed, Feed::KaruakCeremony | Feed::BarbarianForts | Feed::Barbarians) {
+        query = query.limit(i64::from(request.size) + 1);
+    }
+    let mut cursor = query.await.map_err(|error| ApiError::internal(error.to_string()))?;
+    let mut items = Vec::new();
+    let mut has_more = false;
     let mut last_id = after;
-
-    for item in &mut items {
-        let id =
-            item.get_object_id("_id").map_err(|error| ApiError::internal(error.to_string()))?;
+    while let Some(item) = cursor.try_next().await.map_err(|e| ApiError::internal(e.to_string()))? {
+        let id = item.get_object_id("_id").map_err(|e| ApiError::internal(e.to_string()))?;
+        let mut item = if feed == Feed::Barbarians {
+            let Some(report) = battle_report(item).await? else { continue };
+            report
+        } else if let Some(source) = feed.loot_source() {
+            let Some(item) = source.resolve(item) else { continue };
+            item
+        } else {
+            item
+        };
+        if items.len() == request.size as usize {
+            has_more = true;
+            break;
+        }
         last_id = Some(id);
         item.remove("_id");
-
         if feed.has_participants()
             && let Ok(participants) = item.get_array_mut("participants")
         {
-            participants.retain(|participant| {
-                participant.as_document().and_then(|row| row.get("player_id")).and_then(integer)
-                    == request.player_id
-            });
+            for participant in participants.iter_mut().filter_map(Bson::as_document_mut) {
+                expand_avatar(participant);
+            }
         }
+        items.push(item);
     }
 
     Ok(Response {
@@ -289,6 +343,41 @@ async fn fetch_page(
         has_more,
         next_cursor: Cursor::encode(feed, request.player_id, last_id, now)?,
     })
+}
+
+// KDMT expects full Battle reports even on its barbarian feed. Use the same
+// serializer as combat reports without persisting or querying a processed copy.
+async fn battle_report(mut mail: Document) -> Result<Option<Document>, ApiError> {
+    mail.remove("_id");
+    tokio::task::spawn_blocking(move || {
+        let raw = serde_json::to_value(mail).map_err(|e| ApiError::internal(e.to_string()))?;
+        let Ok(report) = rokbattles_mail_processor_battle::process(&raw) else {
+            return Ok(None);
+        };
+        mongodb::bson::to_document(&report).map(Some).map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+}
+
+// Clients encode avatar fields either as a document, embedded JSON, or a bare URL.
+fn expand_avatar(row: &mut Document) {
+    let value = row.remove("avatar").unwrap_or(Bson::Null);
+    let avatar = match value {
+        Bson::String(ref text) => serde_json::from_str::<Document>(text).ok(),
+        Bson::Document(ref doc) => Some(doc.clone()),
+        _ => None,
+    };
+    let normalize = |value: Bson| if value.as_str() == Some("null") { Bson::Null } else { value };
+    let (url, frame) = match avatar {
+        Some(mut doc) => (
+            doc.remove("avatar").unwrap_or(Bson::Null),
+            doc.remove("avatarFrame").unwrap_or(Bson::Null),
+        ),
+        None => (value, Bson::Null),
+    };
+    row.insert("avatar_url", normalize(url));
+    row.insert("frame_url", normalize(frame));
 }
 
 #[cfg(test)]
@@ -320,7 +409,12 @@ mod tests {
             [(Feed::Battles, None), (Feed::Battles, Some(42)), (Feed::Barbarians, Some(42))]
         {
             let filter = report_filter(feed, player_id, None, WINDOW_MILLIS);
-            assert_eq!(filter.get_i64("sender.kingdom_id").unwrap(), 821);
+            let field = if feed == Feed::Barbarians {
+                "body.content.SelfChar.COSId"
+            } else {
+                "sender.kingdom_id"
+            };
+            assert_eq!(filter.get_i64(field).unwrap(), 821);
         }
     }
 
@@ -370,5 +464,115 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>("{}").unwrap().size, 100);
         serde_json::from_str::<Request>(r#"{"serverId":1821}"#).unwrap_err();
         serde_json::from_str::<Request>(r#"{"openTime":1}"#).unwrap_err();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn raw_feeds_keep_the_response_shape_and_only_export_the_requested_player() {
+        let client = mongodb::Client::with_uri_str(std::env::var("MONGODB_TEST_URI").unwrap())
+            .await
+            .unwrap();
+        let db = client.database(&format!("kdmt_raw_{}", ObjectId::new()));
+        let result = tokio::spawn(check_raw_feeds(ReportsStore::new(db.clone()))).await;
+        db.drop().await.unwrap();
+        result.unwrap();
+    }
+
+    async fn check_raw_feeds(store: ReportsStore) {
+        const PLAYER: i64 = 71_738_515;
+        let now = 1_783_700_000_000;
+        let req = request(Some(PLAYER), 1, None);
+        store.ensure_indexes().await.unwrap();
+        store.ensure_kdmt_indexes().await.unwrap();
+
+        // Membership is still established by a full, eligible sender report.
+        assert!(matches!(
+            fetch_page(&store, Feed::Resources, &req, None, now).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        store
+            .battle_collection()
+            .insert_one(doc! {
+                "sender": { "kingdom_id": KINGDOM_ID, "player_id": PLAYER },
+                "metadata": { "mail_time": now * 1000 },
+            })
+            .await
+            .unwrap();
+
+        let mut rss: Document = serde_json::from_str(include_str!(
+            "../../../../../../samples/Rss/Persistent.Mail.113164877177212776431.json"
+        ))
+        .unwrap();
+        rss.insert("time", now * 1_000);
+        store.rss_collection().insert_one(rss).await.unwrap();
+        let page = fetch_page(&store, Feed::Resources, &req, None, now).await.unwrap();
+        let row = &page.items[0];
+        assert_eq!(row.len(), 2);
+        assert_eq!(row["metadata"]["mail_receiver"].as_str(), Some("player_71738515"));
+        assert_eq!(row["rss"]["rss_value"].as_f64(), Some(4104.32));
+
+        let event: Document = serde_json::from_str(include_str!(
+            "../../../../../../samples/EventMemberLootReport/Persistent.Mail.28722408178369207531.json"
+        )).unwrap();
+        let mut unknown = event.clone();
+        unknown
+            .get_document_mut("body")
+            .unwrap()
+            .get_document_mut("content")
+            .unwrap()
+            .insert("subTitle", "Unknown");
+        let mut second = event.clone();
+        second.insert("id", "second");
+        store
+            .event_member_loot_report_collection()
+            .insert_many([unknown, event, second])
+            .await
+            .unwrap();
+        let feed = Feed::KaruakCeremony;
+        let page = fetch_page(&store, feed, &req, None, now).await.unwrap();
+        assert!(page.has_more);
+        assert_eq!(page.items.len(), 1);
+        let row = &page.items[0];
+        assert_eq!(row.len(), 3);
+        let players = row.get_array("participants").unwrap();
+        assert_eq!(players.len(), 1);
+        assert_eq!(players[0]["player_name"].as_str(), Some("Grigvar x Dimi"));
+        assert!(players[0]["avatar_url"].as_str().is_some());
+        assert_eq!(players[0]["frame_url"], Bson::Null);
+        let after = Cursor::decode(&page.next_cursor, feed, Some(PLAYER), now).unwrap();
+        let next = fetch_page(&store, feed, &req, after, now).await.unwrap();
+        assert!(!next.has_more);
+        assert_eq!(next.items[0]["metadata"]["mail_id"].as_str(), Some("second"));
+
+        let mut raw: Document = serde_json::from_str(include_str!(
+            "../../../../../../samples/Battle/Persistent.Mail.33830971176980291131.json"
+        ))
+        .unwrap();
+        raw.insert("time", now * 1_000);
+        let mut other = raw.clone();
+        other
+            .get_document_mut("body")
+            .unwrap()
+            .get_document_mut("content")
+            .unwrap()
+            .get_document_mut("SelfChar")
+            .unwrap()
+            .insert("COSId", KINGDOM_ID);
+        let mut test_client = other.clone();
+        test_client
+            .get_document_mut("body")
+            .unwrap()
+            .get_document_mut("content")
+            .unwrap()
+            .get_document_mut("SelfChar")
+            .unwrap()
+            .insert("AppUid", "10088010-123");
+        store.raw_battle_collection().insert_many([raw, other, test_client]).await.unwrap();
+        let page = fetch_page(&store, Feed::Barbarians, &req, None, now).await.unwrap();
+        assert!(!page.has_more);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0]["metadata"]["mail_id"].as_str(), Some("33830971176980291131"));
+        assert!(page.items[0].contains_key("opponents"));
+        assert!(!page.items[0].contains_key("body"));
     }
 }

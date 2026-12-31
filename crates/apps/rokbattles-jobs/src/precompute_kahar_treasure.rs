@@ -7,7 +7,7 @@ use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
 };
-use rokbattles_api::db::ReportsStore;
+use rokbattles_api::db::{ReportsStore, raw_loot::LootSource};
 
 use crate::{
     error::JobsError,
@@ -52,7 +52,7 @@ pub async fn compute_kahar_treasure_document(
 ) -> Result<(Document, KaharTreasurePrecomputeStats), JobsError> {
     let refreshed_at = DateTime::now();
     let (aggregate, stats) = read_observed_kahar_treasure_reports(
-        reports_store.system_kahar_treasure_collection(),
+        reports_store.system_collection(),
         loot_cutoff_mail_time(refreshed_at),
     )
     .await?;
@@ -66,13 +66,9 @@ async fn read_observed_kahar_treasure_reports(
     source: &Collection<Document>,
     cutoff_mail_time: i64,
 ) -> Result<(AggregateStats, KaharTreasurePrecomputeStats), JobsError> {
-    let mut cursor = source
-        .find(doc! { "metadata.mail_time": { "$gte": cutoff_mail_time } })
-        .projection(doc! {
-            "_id": 0,
-            "loot": 1,
-        })
-        .await?;
+    let mut filter = LootSource::Kahar.filter();
+    filter.insert("time", doc! { "$gte": cutoff_mail_time });
+    let mut cursor = source.find(filter).projection(LootSource::Kahar.projection()).await?;
 
     let mut aggregate = AggregateStats::default();
     let mut stats = KaharTreasurePrecomputeStats::default();

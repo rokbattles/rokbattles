@@ -1,19 +1,15 @@
-use std::sync::Arc;
-
+use futures::TryStreamExt;
 use mongodb::{
-    bson::{Bson, Document, doc},
-    options::FindOptions,
+    Collection,
+    bson::{self, Bson, Document, doc},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
+use super::query::{BarbarianLootNpc, FortLootNpc};
 use crate::{
-    db::exclude_test_client_filter, error::ApiError,
-    routes::governor::store_utils::fetch_collection_documents, state::AppState,
+    db::{ReportsStore, battle_loot, raw_loot::LootSource},
+    error::ApiError,
 };
-
-const SYSTEM_BARBARIAN_FORT_SUB_TYPE: i32 = 11;
-const BARBARIAN_FORT_SUB_PARAMS: [i32; 2] = [1, 4];
-const MARAUDER_ENCAMPMENT_SUB_PARAMS: [i32; 1] = [3];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct MailMetadataDocument {
@@ -139,361 +135,238 @@ pub(crate) struct BaulurNpcDocument {
     pub npc_type: Option<Bson>,
 }
 
-pub(crate) async fn fetch_barbarian_battle_mails(
-    state: &Arc<AppState>,
+pub(crate) async fn fetch_battle_loot(
+    store: &ReportsStore,
     mail_receiver: &str,
     time_match: &Document,
+    npc: BarbarianLootNpc,
 ) -> Result<Vec<BattleMailDocument>, ApiError> {
-    let options = FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "opponents.player_id": 1,
-            "opponents.start_tick": 1,
-            "opponents.battle_results.opponent.remaining": 1,
-            "opponents.npc.type": 1,
-            "opponents.npc.b_type": 1,
-            "opponents.npc.experience": 1,
-            "opponents.npc.loot": 1,
-        })
-        .build();
-
-    let filter = doc! {
-        "$and": [
-            exclude_test_client_filter(),
-            { "metadata.mail_receiver": mail_receiver },
-            {
-                "opponents": {
-                    "$elemMatch": {
-                        "player_id": -2,
-                        "npc.b_type": 1,
-                    }
-                }
-            },
-            time_match.clone(),
-        ]
+    let opponent = match npc {
+        BarbarianLootNpc::Barbarians => doc! { "npc.b_type": 1 },
+        BarbarianLootNpc::Marauders => doc! { "npc.b_type": 15, "npc.type": { "$in": [99, 100] } },
     };
-
-    fetch_collection_documents(state.reports_store.battle_collection(), filter, options).await
+    store
+        .raw_battle_collection()
+        .aggregate(battle_loot::pipeline(opponent, Some((mail_receiver, time_match))))
+        .with_type::<BattleMailDocument>()
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .try_collect()
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))
 }
 
-pub(crate) async fn fetch_marauder_battle_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
-    time_match: &Document,
-) -> Result<Vec<BattleMailDocument>, ApiError> {
-    let options = FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "opponents.player_id": 1,
-            "opponents.start_tick": 1,
-            "opponents.battle_results.opponent.remaining": 1,
-            "opponents.npc.type": 1,
-            "opponents.npc.b_type": 1,
-            "opponents.npc.experience": 1,
-            "opponents.npc.loot": 1,
-        })
-        .build();
-
-    let filter = doc! {
-        "$and": [
-            exclude_test_client_filter(),
-            { "metadata.mail_receiver": mail_receiver },
-            {
-                "opponents": {
-                    "$elemMatch": {
-                        "player_id": -2,
-                        "npc.type": { "$in": [99, 100] },
-                        "npc.b_type": 15,
-                    }
-                }
-            },
-            time_match.clone(),
-        ]
-    };
-
-    fetch_collection_documents(state.reports_store.battle_collection(), filter, options).await
-}
-
-pub(crate) async fn fetch_barbarian_fort_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
-    time_match: &Document,
-    level: Option<i32>,
-) -> Result<Vec<BarbarianFortMailDocument>, ApiError> {
-    fetch_system_barbarian_fort_mails(
-        state,
-        mail_receiver,
-        time_match,
-        &BARBARIAN_FORT_SUB_PARAMS,
-        level,
-    )
-    .await
-}
-
-pub(crate) async fn fetch_marauder_encampment_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
-    time_match: &Document,
-    level: Option<i32>,
-) -> Result<Vec<BarbarianFortMailDocument>, ApiError> {
-    fetch_system_barbarian_fort_mails(
-        state,
-        mail_receiver,
-        time_match,
-        &MARAUDER_ENCAMPMENT_SUB_PARAMS,
-        level,
-    )
-    .await
-}
-
-async fn fetch_system_barbarian_fort_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
-    time_match: &Document,
-    sub_params: &[i32],
-    level: Option<i32>,
-) -> Result<Vec<BarbarianFortMailDocument>, ApiError> {
-    let options = system_barbarian_fort_find_options();
-    let filter = build_system_barbarian_fort_filter(mail_receiver, time_match, sub_params, level);
-
-    fetch_collection_documents(
-        state.reports_store.system_barbarian_fort_collection(),
-        filter,
-        options,
-    )
-    .await
-}
-
-pub(crate) async fn fetch_baulur_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
+pub(super) async fn fetch_fort_mails(
+    store: &ReportsStore,
     governor_id: i64,
-    npc_types: Option<&[i64]>,
+    time_match: &Document,
+    npc: FortLootNpc,
+) -> Result<Vec<BarbarianFortMailDocument>, ApiError> {
+    let params = match npc {
+        FortLootNpc::BarbarianForts => doc! { "body.subParam": { "$in": [1, 4, "1", "4"] } },
+        FortLootNpc::MarauderEncampments => doc! { "body.subParam": { "$in": [3, "3"] } },
+    };
+    // Level is in the localized text. The aggregator filters it after parsing.
+    fetch_personal(
+        store.system_collection(),
+        LootSource::Fort,
+        governor_id,
+        time_match,
+        params,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn fetch_npc_mails(
+    collection: &Collection<Document>,
+    governor_id: i64,
+    npc_type: i64,
     time_match: &Document,
 ) -> Result<Vec<BaulurMailDocument>, ApiError> {
-    let options = FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "npc.type": 1,
-            "participants.player_id": 1,
-            "participants.loot": 1,
-        })
-        .build();
-    let mut clauses = vec![
-        doc! { "metadata.mail_receiver": mail_receiver },
-        doc! { "participants.player_id": governor_id },
-        time_match.clone(),
-    ];
-    if let Some(npc_types) = npc_types {
-        clauses.push(doc! { "npc.type": { "$in": npc_types } });
-    }
-    let filter = doc! { "$and": clauses };
-
-    fetch_collection_documents(state.reports_store.barcanyonkillboss_collection(), filter, options)
-        .await
-}
-
-pub(crate) async fn fetch_kahar_treasure_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
-    time_match: &Document,
-) -> Result<Vec<KaharTreasureMailDocument>, ApiError> {
-    let options = FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "loot": 1,
-        })
-        .build();
-    let filter = doc! {
-        "$and": [
-            { "metadata.mail_receiver": mail_receiver },
-            time_match.clone(),
-        ]
-    };
-
-    fetch_collection_documents(
-        state.reports_store.system_kahar_treasure_collection(),
-        filter,
-        options,
+    fetch_personal(
+        collection,
+        LootSource::Npc,
+        governor_id,
+        time_match,
+        doc! { "body.content.npcType": npc_type },
+        None,
     )
     .await
 }
 
-pub(crate) async fn fetch_karuak_ceremony_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
+pub(super) async fn fetch_kahar_treasure_mails(
+    store: &ReportsStore,
+    governor_id: i64,
+    time_match: &Document,
+) -> Result<Vec<KaharTreasureMailDocument>, ApiError> {
+    fetch_personal(
+        store.system_collection(),
+        LootSource::Kahar,
+        governor_id,
+        time_match,
+        Document::new(),
+        None,
+    )
+    .await
+}
+
+pub(super) async fn fetch_karuak_ceremony_mails(
+    store: &ReportsStore,
     governor_id: i64,
     boss_id: i64,
     time_match: &Document,
 ) -> Result<Vec<KaruakCeremonyMailDocument>, ApiError> {
-    let options = FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "participants.player_id": 1,
-            "participants.loot": 1,
-        })
-        .build();
-    let filter = doc! {
-        "$and": [
-            { "metadata.mail_receiver": mail_receiver },
-            { "boss.id": boss_id },
-            { "participants.player_id": governor_id },
-            time_match.clone(),
-        ]
-    };
-
-    fetch_collection_documents(
-        state.reports_store.event_member_loot_report_collection(),
-        filter,
-        options,
+    fetch_personal(
+        store.event_member_loot_report_collection(),
+        LootSource::Karuak,
+        governor_id,
+        time_match,
+        Document::new(),
+        Some(boss_id),
     )
     .await
 }
 
-pub(crate) async fn fetch_lohar_trial_mails(
-    state: &Arc<AppState>,
-    mail_receiver: &str,
+async fn fetch_personal<T: DeserializeOwned>(
+    collection: &Collection<Document>,
+    source: LootSource,
     governor_id: i64,
-    npc_id: i64,
     time_match: &Document,
-) -> Result<Vec<BaulurMailDocument>, ApiError> {
-    let options = FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "npc.type": 1,
-            "participants.player_id": 1,
-            "participants.loot": 1,
-        })
-        .build();
-    let filter = doc! {
-        "$and": [
-            { "metadata.mail_receiver": mail_receiver },
-            { "npc.type": npc_id },
-            { "participants.player_id": governor_id },
-            time_match.clone(),
-        ]
-    };
-
-    fetch_collection_documents(
-        state.reports_store.kill_elite_bar_report_collection(),
-        filter,
-        options,
-    )
-    .await
-}
-
-fn system_barbarian_fort_find_options() -> FindOptions {
-    FindOptions::builder()
-        .projection(doc! {
-            "_id": 0,
-            "metadata.mail_time": 1,
-            "body.sub_param": 1,
-            "body.content.level": 1,
-            "rewards": 1,
-        })
-        .build()
-}
-
-fn build_system_barbarian_fort_filter(
-    mail_receiver: &str,
-    time_match: &Document,
-    sub_params: &[i32],
-    level: Option<i32>,
-) -> Document {
-    let mut clauses = vec![
-        doc! { "metadata.mail_receiver": mail_receiver },
-        doc! { "body.sub_type": SYSTEM_BARBARIAN_FORT_SUB_TYPE },
-        doc! { "body.sub_param": { "$in": sub_params } },
-        time_match.clone(),
-    ];
-    if let Some(level) = level {
-        clauses.push(doc! { "body.content.level": level });
+    extra: Document,
+    boss_id: Option<i64>,
+) -> Result<Vec<T>, ApiError> {
+    let mut filter = source.filter();
+    filter.extend(extra);
+    filter.insert("receiver", format!("player_{governor_id}"));
+    filter.extend(time_match.clone());
+    if matches!(source, LootSource::Npc | LootSource::Karuak) {
+        filter.insert("body.content.infos.playerId", governor_id);
     }
-    doc! { "$and": clauses }
+
+    let mut cursor = collection
+        .find(filter)
+        .projection(source.personal_projection(governor_id))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let mut mails = Vec::new();
+    while let Some(row) = cursor.try_next().await.map_err(|e| ApiError::internal(e.to_string()))? {
+        let Some(row) = source.resolve(row) else { continue };
+        if let Some(id) = boss_id
+            && rokbattles_bson::nested_i64_exact(&row, &["boss", "id"]) != Some(id)
+        {
+            continue;
+        }
+        mails.push(bson::from_document(row).map_err(|e| ApiError::internal(e.to_string()))?);
+    }
+    Ok(mails)
 }
 
 #[cfg(test)]
 mod tests {
-    use mongodb::bson::Document;
+    use mongodb::{Client, bson::oid::ObjectId};
 
     use super::*;
+    use crate::routes::governor::{
+        date_range::GovernorDateRange,
+        loot::{
+            aggregate::*,
+            query::{BaulurLootNpc, FortLootRequest, LoharTrialLootRequest},
+        },
+    };
 
-    #[test]
-    fn barbarian_fort_filter_uses_sub_type_11_and_fort_sub_params() {
-        let time_match = Document::new();
-
-        let filter = build_system_barbarian_fort_filter(
-            "player_42",
-            &time_match,
-            &BARBARIAN_FORT_SUB_PARAMS,
-            None,
-        );
-
-        assert_eq!(
-            filter,
-            doc! {
-                "$and": [
-                    { "metadata.mail_receiver": "player_42" },
-                    { "body.sub_type": 11 },
-                    { "body.sub_param": { "$in": [1, 4] } },
-                    {},
-                ]
-            }
-        );
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn personal_loot_respects_receiver_time_subtypes_and_reward_slots() {
+        let client =
+            Client::with_uri_str(std::env::var("MONGODB_TEST_URI").unwrap()).await.unwrap();
+        let db = client.database(&format!("personal_loot_{}", ObjectId::new()));
+        let result = tokio::spawn(check_loot(ReportsStore::new(db.clone()))).await;
+        db.drop().await.unwrap();
+        result.unwrap();
     }
 
-    #[test]
-    fn marauder_encampment_filter_uses_sub_type_11_and_sub_param_3() {
-        let time_match = Document::new();
+    async fn check_loot(store: ReportsStore) {
+        const PLAYER: i64 = 71_738_515;
+        let range = GovernorDateRange {
+            start_millis: 1_767_225_600_000,
+            end_millis: 1_798_761_600_000,
+            start: "2026-01-01".into(),
+            end: "2026-12-31".into(),
+        };
+        let time = range.build_raw_mail_time_match();
+        let sample = |name: &str| -> Document {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../../samples/{name}.json"));
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let mut kahar = sample("System/Persistent.Mail.22165348178347040031");
+        kahar.insert("body", doc! { "subType": "29", "subParam": "11" });
+        kahar
+            .get_array_mut("attachments")
+            .unwrap()
+            .push(Bson::Document(doc! { "loot": [{ "Type": 2, "SubType": 94, "Value": 2 }] }));
+        let mut end = kahar.clone();
+        end.insert("time", range.end_millis * 1000);
+        let mut other = kahar.clone();
+        other.insert("receiver", "player_1");
+        store
+            .system_collection()
+            .insert_many([
+                kahar,
+                other,
+                end,
+                sample("System/Persistent.Mail.87880577177133732531"),
+                sample("System/Persistent.Mail.54530305177357763431"),
+            ])
+            .await
+            .unwrap();
 
-        let filter = build_system_barbarian_fort_filter(
-            "player_42",
-            &time_match,
-            &MARAUDER_ENCAMPMENT_SUB_PARAMS,
-            None,
-        );
+        let mails = fetch_kahar_treasure_mails(&store, PLAYER, &time).await.unwrap();
+        let groups = aggregate_personal_kahar_treasure_loot(mails, &range);
+        assert_eq!((groups[0].reports, groups[0].loot_total, groups[0].ap_used), (1, 45_012, 200));
+        let repeated = groups[0].rewards.iter().find(|item| item.sub_type == 94).unwrap();
+        assert_eq!((repeated.count, repeated.total), (2, 3));
 
-        assert_eq!(
-            filter,
-            doc! {
-                "$and": [
-                    { "metadata.mail_receiver": "player_42" },
-                    { "body.sub_type": 11 },
-                    { "body.sub_param": { "$in": [3] } },
-                    {},
-                ]
-            }
-        );
-    }
+        for (npc, level, amount) in
+            [(FortLootNpc::BarbarianForts, 10, 150), (FortLootNpc::MarauderEncampments, 11, 3431)]
+        {
+            let mails = fetch_fort_mails(&store, PLAYER, &time, npc).await.unwrap();
+            assert_eq!(mails.len(), 1);
+            let request = FortLootRequest { range: range.clone(), level: Some(level), npc };
+            let groups = aggregate_personal_fort_loot(mails, &request);
+            assert_eq!((groups[0].reports, groups[0].loot_total), (1, amount));
+        }
 
-    #[test]
-    fn barbarian_fort_filter_includes_level_when_selected() {
-        let time_match = Document::new();
+        let baulur = store.barcanyonkillboss_collection();
+        baulur
+            .insert_one(sample("BarCanyonKillBoss/Persistent.Mail.21162669176948646831"))
+            .await
+            .unwrap();
+        let mails = fetch_npc_mails(baulur, PLAYER, 102_000_055, &time).await.unwrap();
+        assert_eq!(mails[0].participants.as_ref().unwrap().len(), 1);
+        let groups =
+            aggregate_personal_baulur_loot(mails, PLAYER, BaulurLootNpc::IronhandBaulur, &range);
+        assert_eq!(groups[0].loot_total, 5);
+        assert!(fetch_npc_mails(baulur, PLAYER, 102_000_063, &time).await.unwrap().is_empty());
 
-        let filter = build_system_barbarian_fort_filter(
-            "player_42",
-            &time_match,
-            &BARBARIAN_FORT_SUB_PARAMS,
-            Some(11),
-        );
+        let lohar = store.kill_elite_bar_report_collection();
+        lohar
+            .insert_one(sample("KillEliteBarReport/Persistent.Mail.58081597179130534931"))
+            .await
+            .unwrap();
+        let mails = fetch_npc_mails(lohar, PLAYER, 111, &time).await.unwrap();
+        let request = LoharTrialLootRequest { range: range.clone(), npc_id: 111 };
+        let groups = aggregate_personal_lohar_trial_loot(mails, PLAYER, &request);
+        assert_eq!((groups[0].loot_total, groups[0].ap_used), (8, 150));
 
-        assert_eq!(
-            filter,
-            doc! {
-                "$and": [
-                    { "metadata.mail_receiver": "player_42" },
-                    { "body.sub_type": 11 },
-                    { "body.sub_param": { "$in": [1, 4] } },
-                    {},
-                    { "body.content.level": 11 },
-                ]
-            }
+        let event = sample("EventMemberLootReport/Persistent.Mail.28722408178369207531");
+        store.event_member_loot_report_collection().insert_one(event).await.unwrap();
+        let mails = fetch_karuak_ceremony_mails(&store, PLAYER, 30001, &time).await.unwrap();
+        let groups = aggregate_personal_karuak_ceremony_loot(mails, PLAYER, &range);
+        assert_eq!(groups[0].loot_total, 9);
+        assert!(
+            fetch_karuak_ceremony_mails(&store, PLAYER, 30002, &time).await.unwrap().is_empty()
         );
     }
 }

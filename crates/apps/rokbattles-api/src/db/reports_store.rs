@@ -92,19 +92,19 @@ pub fn exclude_test_reports_filter() -> Document {
 /// Mongo collections
 #[derive(Debug, Clone)]
 pub struct ReportsStore {
+    db: mongodb::Database,
     mails_battle: Collection<Document>,
     lostland_list: Collection<Document>,
     mails_duelbattle2: Collection<Document>,
-    mails_alliance_aoobattleresults: Collection<Document>,
-    mails_alliance_aooindividualresults: Collection<Document>,
-    mails_system_barbarianfort: Collection<Document>,
-    mails_system_kahartreasure: Collection<Document>,
-    mails_eventmemberlootreport: Collection<Document>,
-    mails_barcanyonkillboss: Collection<Document>,
-    mails_killelitebarreport: Collection<Document>,
-    mails_ghostcavkillbar: Collection<Document>,
-    mails_rss: Collection<Document>,
-    mails_carriagesentreport: Collection<Document>,
+    alliance: Collection<Document>,
+    raw_battle: Collection<Document>,
+    system: Collection<Document>,
+    event_member_loot: Collection<Document>,
+    bar_canyon: Collection<Document>,
+    kill_elite: Collection<Document>,
+    ghost_cav: Collection<Document>,
+    rss: Collection<Document>,
+    carriage: Collection<Document>,
     claimed_governors: Collection<Document>,
     users: Collection<Document>,
     g_rok_prec_barbarian: Collection<Document>,
@@ -140,20 +140,19 @@ impl ReportsStore {
     /// Create the store from a Mongo database handle.
     pub fn new(db: mongodb::Database) -> Self {
         Self {
+            db: db.clone(),
             mails_battle: db.collection("mails_battle"),
             lostland_list: db.collection("g_rok_lostland_list"),
             mails_duelbattle2: db.collection("mails_duelbattle2"),
-            mails_alliance_aoobattleresults: db.collection("mails_alliance_aoobattleresults"),
-            mails_alliance_aooindividualresults: db
-                .collection("mails_alliance_aooindividualresults"),
-            mails_system_barbarianfort: db.collection("mails_system_barbarianfort"),
-            mails_system_kahartreasure: db.collection("mails_system_kahartreasure"),
-            mails_eventmemberlootreport: db.collection("mails_eventmemberlootreport"),
-            mails_barcanyonkillboss: db.collection("mails_barcanyonkillboss"),
-            mails_killelitebarreport: db.collection("mails_killelitebarreport"),
-            mails_ghostcavkillbar: db.collection("mails_ghostcavkillbar"),
-            mails_rss: db.collection("mails_rss"),
-            mails_carriagesentreport: db.collection("mails_carriagesentreport"),
+            alliance: db.collection("v2_mail_Alliance"),
+            raw_battle: db.collection("v2_mail_Battle"),
+            system: db.collection("v2_mail_System"),
+            event_member_loot: db.collection("v2_mail_EventMemberLootReport"),
+            bar_canyon: db.collection("v2_mail_BarCanyonKillBoss"),
+            kill_elite: db.collection("v2_mail_KillEliteBarReport"),
+            ghost_cav: db.collection("v2_mail_GhostCavKillBar"),
+            rss: db.collection("v2_mail_Rss"),
+            carriage: db.collection("v2_mail_CarriageSentReport"),
             claimed_governors: db.collection("claimedGovernors"),
             users: db.collection("users"),
             g_rok_prec_barbarian: db.collection("g_rok_prec_barbarian"),
@@ -192,7 +191,7 @@ impl ReportsStore {
             IndexModel::builder()
                 .keys(doc! { "metadata.mail_time": -1 })
                 .build(),
-            // Ark history and NPC reward queries also need the unfiltered receiver timeline.
+            // Ark history also needs the unfiltered receiver timeline.
             IndexModel::builder()
                 .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
                 .build(),
@@ -224,26 +223,6 @@ impl ReportsStore {
 
             IndexModel::builder()
                 .keys(doc! { "opponents.player_id": 1, "metadata.mail_time": -1 })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! { "opponents.player_id": 1, "opponents.npc.type": 1, "opponents.npc.b_type": 1 })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "metadata.mail_receiver": 1,
-                    "opponents.player_id": 1,
-                    "opponents.npc.b_type": 1,
-                    "metadata.mail_time": -1,
-                })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "metadata.mail_receiver": 1,
-                    "opponents.player_id": 1,
-                    "opponents.npc.b_type": 1,
-                    "opponents.npc.type": 1,
-                    "metadata.mail_time": -1,
-                })
                 .build(),
             IndexModel::builder()
                 .keys(doc! { "sender.commanders.primary.id": 1, "metadata.mail_time": -1 })
@@ -317,119 +296,68 @@ impl ReportsStore {
             self.mails_duelbattle2.create_index(model).await?;
         }
 
-        let ark_battle_results_models = vec![
-            IndexModel::builder()
-                .keys(
-                    doc! { "metadata.mail_receiver": 1, "body.type": 1, "metadata.mail_time": -1 },
+        // The API or jobs can start before ingress on an empty database. An
+        // implicit collection created by createIndexes would use Snappy.
+        let existing = self.db.list_collection_names().await?;
+        for collection in [
+            &self.alliance,
+            &self.raw_battle,
+            &self.rss,
+            &self.carriage,
+            &self.system,
+            &self.bar_canyon,
+            &self.kill_elite,
+            &self.event_member_loot,
+            &self.ghost_cav,
+        ] {
+            if existing.iter().any(|name| name == collection.name()) {
+                continue;
+            }
+            self.db
+                .create_collection(collection.name())
+                .storage_engine(doc! { "wiredTiger": { "configString": "block_compressor=zstd" } })
+                .await?;
+        }
+
+        // Governor queries use the receiver and microsecond timestamp at the mail root.
+        for collection in [
+            &self.alliance,
+            &self.raw_battle,
+            &self.rss,
+            &self.carriage,
+            &self.system,
+            &self.bar_canyon,
+            &self.kill_elite,
+            &self.event_member_loot,
+        ] {
+            collection
+                .create_index(
+                    IndexModel::builder().keys(doc! { "receiver": 1, "time": -1 }).build(),
                 )
-                .build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_id": 1 })
-                .build(),
-        ];
-
-        for model in ark_battle_results_models {
-            self.mails_alliance_aoobattleresults.create_index(model).await?;
+                .await?;
         }
 
-        let ark_individual_results_index = IndexModel::builder()
-            .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
-            .build();
-        self.mails_alliance_aooindividualresults.create_index(ark_individual_results_index).await?;
-
-        let barbarian_fort_models = vec![
-            IndexModel::builder().keys(doc! { "body.sub_param": 1, "body.sub_type": 1 }).build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "metadata.mail_receiver": 1,
-                    "body.sub_type": 1,
-                    "body.sub_param": 1,
-                    "metadata.mail_time": -1,
-                })
-                .build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "metadata.mail_receiver": 1,
-                    "body.sub_type": 1,
-                    "body.sub_param": 1,
-                    "body.content.level": 1,
-                    "metadata.mail_time": -1,
-                })
-                .build(),
-        ];
-
-        for model in barbarian_fort_models {
-            self.mails_system_barbarianfort.create_index(model).await?;
+        // Global loot jobs stream recipient copies in time order for deduplication.
+        for collection in [&self.bar_canyon, &self.kill_elite, &self.ghost_cav] {
+            collection
+                .create_index(
+                    IndexModel::builder()
+                        .keys(doc! { "body.content.npcType": 1, "time": 1 })
+                        .build(),
+                )
+                .await?;
         }
-
-        let kahar_treasure_models = vec![
-            IndexModel::builder().keys(doc! { "metadata.mail_time": -1 }).build(),
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
-                .build(),
-        ];
-
-        for model in kahar_treasure_models {
-            self.mails_system_kahartreasure.create_index(model).await?;
-        }
-
-        let baulur_models = vec![
-            IndexModel::builder().keys(doc! { "npc.type": 1 }).build(),
-            IndexModel::builder()
-                .keys(doc! {
-                    "metadata.mail_receiver": 1,
-                    "participants.player_id": 1,
-                    "npc.type": 1,
-                    "metadata.mail_time": -1,
-                })
-                .build(),
-        ];
-
-        for model in baulur_models {
-            self.mails_barcanyonkillboss.create_index(model).await?;
-        }
-
-        self.mails_killelitebarreport
+        self.event_member_loot
+            .create_index(IndexModel::builder().keys(doc! { "time": 1 }).build())
+            .await?;
+        self.system
             .create_index(
                 IndexModel::builder()
                     .keys(doc! {
-                        "metadata.mail_receiver": 1,
-                        "participants.player_id": 1,
-                        "npc.type": 1,
-                        "metadata.mail_time": -1,
+                        "body.subType": 1, "body.subParam": 1, "time": 1,
                     })
                     .build(),
             )
-            .await?;
-
-        self.mails_eventmemberlootreport
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {
-                        "metadata.mail_receiver": 1,
-                        "participants.player_id": 1,
-                        "boss.id": 1,
-                        "metadata.mail_time": -1,
-                    })
-                    .build(),
-            )
-            .await?;
-        self.mails_eventmemberlootreport
-            .create_index(IndexModel::builder().keys(doc! { "boss.id": 1 }).build())
-            .await?;
-
-        let rss_models = vec![
-            IndexModel::builder()
-                .keys(doc! { "metadata.mail_receiver": 1, "metadata.mail_time": -1 })
-                .build(),
-        ];
-
-        for model in rss_models {
-            self.mails_rss.create_index(model).await?;
-        }
-
-        self.mails_carriagesentreport
-            .create_index(IndexModel::builder().keys(doc! { "metadata.mail_receiver": 1 }).build())
             .await?;
 
         Ok(())
@@ -578,6 +506,11 @@ impl ReportsStore {
         &self.mails_battle
     }
 
+    /// Raw Battle mail for NPC reward queries. Combat reports still use the battle store.
+    pub fn raw_battle_collection(&self) -> &Collection<Document> {
+        &self.raw_battle
+    }
+
     pub async fn ensure_kdmt_indexes(&self) -> mongodb::error::Result<()> {
         for keys in [
             doc! { "sender.kingdom_id": 1, "_id": 1, "metadata.mail_time": 1 },
@@ -588,19 +521,18 @@ impl ReportsStore {
         }
 
         for collection in [
-            &self.mails_battle,
-            &self.mails_rss,
-            &self.mails_system_barbarianfort,
-            &self.mails_system_kahartreasure,
-            &self.mails_eventmemberlootreport,
-            &self.mails_barcanyonkillboss,
-            &self.mails_killelitebarreport,
+            &self.raw_battle,
+            &self.rss,
+            &self.system,
+            &self.event_member_loot,
+            &self.bar_canyon,
+            &self.kill_elite,
         ] {
             collection
                 .create_index(
                     IndexModel::builder()
                         .keys(doc! {
-                            "metadata.mail_receiver": 1, "_id": 1, "metadata.mail_time": 1,
+                            "receiver": 1, "_id": 1, "time": 1,
                         })
                         .build(),
                 )
@@ -612,7 +544,7 @@ impl ReportsStore {
 
     /// Access elite barbarian participant reward reports.
     pub fn kill_elite_bar_report_collection(&self) -> &Collection<Document> {
-        &self.mails_killelitebarreport
+        &self.kill_elite
     }
 
     /// Access the scheduled KvK snapshots, indexed by Id, OpenTime, and CloseTime.
@@ -625,44 +557,34 @@ impl ReportsStore {
         &self.mails_duelbattle2
     }
 
-    /// Access Ark of Osiris battle results mails.
-    pub fn alliance_aoobattleresults_collection(&self) -> &Collection<Document> {
-        &self.mails_alliance_aoobattleresults
+    /// Alliance mail includes both team and individual Ark of Osiris results.
+    pub fn alliance_collection(&self) -> &Collection<Document> {
+        &self.alliance
     }
 
-    /// Access Ark of Osiris individual results mails.
-    pub fn alliance_aooindividualresults_collection(&self) -> &Collection<Document> {
-        &self.mails_alliance_aooindividualresults
-    }
-
-    /// Access the system barbarian fort mail collection.
-    pub fn system_barbarian_fort_collection(&self) -> &Collection<Document> {
-        &self.mails_system_barbarianfort
-    }
-
-    /// Access the system Kahar treasure mail collection.
-    pub fn system_kahar_treasure_collection(&self) -> &Collection<Document> {
-        &self.mails_system_kahartreasure
+    /// System mail contains several reward categories. Always restrict the subtype and parameter.
+    pub fn system_collection(&self) -> &Collection<Document> {
+        &self.system
     }
 
     /// Access Karuak Ceremony member loot reports.
     pub fn event_member_loot_report_collection(&self) -> &Collection<Document> {
-        &self.mails_eventmemberlootreport
+        &self.event_member_loot
     }
 
     /// Access the bar canyon kill boss mail collection.
     pub fn barcanyonkillboss_collection(&self) -> &Collection<Document> {
-        &self.mails_barcanyonkillboss
+        &self.bar_canyon
     }
 
     /// Access the RSS mail collection.
     pub fn rss_collection(&self) -> &Collection<Document> {
-        &self.mails_rss
+        &self.rss
     }
 
-    /// Returns the collection of processed carriage reports.
+    /// Returns the collection of raw carriage reports.
     pub fn carriage_collection(&self) -> &Collection<Document> {
-        &self.mails_carriagesentreport
+        &self.carriage
     }
 
     pub(crate) fn users_collection(&self) -> &Collection<Document> {
@@ -701,7 +623,7 @@ impl ReportsStore {
 
     /// Returns the collection of Strange Incidents reports.
     pub fn ghost_cav_kill_bar_collection(&self) -> &Collection<Document> {
-        &self.mails_ghostcavkillbar
+        &self.ghost_cav
     }
 
     /// Returns the collection of precomputed Strange Incidents loot statistics.

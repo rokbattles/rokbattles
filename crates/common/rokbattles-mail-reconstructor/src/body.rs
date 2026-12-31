@@ -557,12 +557,12 @@ mod tests {
     }
 
     #[test]
-    fn reconstructs_and_processes_kau_karuak_network_rewards() {
+    fn reconstructs_kau_karuak_network_rewards() {
         let reconstructor = MailReconstructor::synthetic();
         let schema = &reconstructor.schema;
 
         for (difficulty, expected) in
-            [(1, "easy"), (2, "normal"), (3, "hard"), (4, "nightmare"), (5, "hell")]
+            [(1, "EASY"), (2, "NORMAL"), (3, "HARD"), (4, "NIGHTMARE"), (5, "HELL")]
         {
             let mut body = Vec::new();
             push_varint(&mut body, field(&reconstructor, "MailSys", "Type"), 149);
@@ -596,11 +596,14 @@ mod tests {
                 Some(rokbattles_mail_registry::MailType::SystemKauKaruak)
             );
 
-            let processed = rokbattles_mail_processor_system_kaukaruak::process(&decoded).unwrap();
-            let output = serde_json::to_value(processed).unwrap();
-
-            assert_eq!(output["body"]["content"], json!({"level": 30, "difficulty": expected}));
-            assert_eq!(output["rewards"], json!([{"type": 2, "sub_type": 234, "value": 1}]));
+            assert_eq!(
+                decoded["body"]["subTitle"],
+                format!("Lvl 30 Trial Completed At {expected} Difficulty")
+            );
+            assert_eq!(
+                decoded["attachments"][0]["loot"],
+                json!([{"Type": 2, "SubType": 234, "Value": 1}])
+            );
         }
     }
 
@@ -749,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn reconstructs_and_processes_ghost_cav_kill_bar_network_mail() {
+    fn reconstructs_ghost_cav_kill_bar_network_mail() {
         let reconstructor = MailReconstructor::synthetic();
         let mut body = bar_canyon_body(&reconstructor);
         push_varint(&mut body, field(&reconstructor, "EliteBarReportInfo", "NpcType"), 70005);
@@ -785,23 +788,20 @@ mod tests {
         assert_eq!(mail.mail_type, "GhostCavKillBar");
         let decoded =
             rokbattles_mail_codec::decode(&mail.bytes).expect("decode reconstructed mail");
-        let output = rokbattles_mail_processor_ghostcavkillbar::process(&decoded)
-            .expect("process reconstructed mail");
-        assert_eq!(
-            serde_json::to_value(output).expect("serialize output"),
-            json!({
-                "metadata": {"mail_id": "ghost-report", "mail_time": 1234, "mail_receiver": "player_7", "server_id": 1804},
-                "npc": {"type": 70005, "level": 1, "location": {"x": 12.5, "y": 24.5}},
-                "participants": [{
-                    "player_id": 7,
-                    "player_name": "Governor",
-                    "damage_rate": 100,
-                    "avatar_url": "avatar.png",
-                    "frame_url": null,
-                    "loot": [{"type": 2, "sub_type": 8450, "value": 2}]
-                }]
-            })
-        );
+        assert_eq!(decoded["id"], "ghost-report");
+        assert_eq!(decoded["time"], 1234);
+        assert_eq!(decoded["receiver"], "player_7");
+        assert_eq!(decoded["serverId"], 1804);
+        let content = &decoded["body"]["content"];
+        assert_eq!(content["npcType"], 70005);
+        assert_eq!(content["npcLevel"], 1);
+        assert_eq!(content["pos"], json!({"x": 12.5, "y": 24.5}));
+        let participant = &content["infos"][0];
+        assert_eq!(participant["playerId"], 7);
+        assert_eq!(participant["name"], "Governor");
+        assert_eq!(participant["avatar"], r#"{"avatar":"avatar.png","avatarFrame":"null"}"#);
+        assert_eq!(participant["damageRate"].as_f64(), Some(100.0));
+        assert_eq!(participant["loots"], json!([{"Type": 2, "SubType": 8450, "Value": 2}]));
     }
 
     #[test]
@@ -875,23 +875,13 @@ mod tests {
         let body = reconstructor
             .reconstruct_body("System", &system_body(&reconstructor, 11, 1), &[])
             .expect("barbarian fort body should reconstruct");
-        let input = json!({
-            "id": "mail-1",
-            "time": 1,
-            "receiver": "player_1",
-            "serverId": 1,
-            "body": body,
-            "attachments": [],
-        });
-
-        let processed = rokbattles_mail_processor_system_barbarianfort::process(&input)
-            .expect("reconstructed barbarian fort should process");
-        let processed = serde_json::to_value(processed).expect("processed mail should serialize");
-
-        assert_eq!(
-            processed["body"]["content"],
-            json!({"percentage": 15.0, "tier": 3, "level": 7})
-        );
+        assert_eq!(body["subType"], 11);
+        assert_eq!(body["subParam"], 1);
+        assert_eq!(body["targetName"], "Level7");
+        let content = body["content"].as_str().unwrap();
+        assert!(content.contains("Level 7 barbarian fort"));
+        assert!(content.contains("You dealt 15%"));
+        assert!(content.contains("Tier 3"));
     }
 
     #[test]

@@ -70,7 +70,7 @@ pub(crate) async fn get(
     access.ensure_governor(&state, governor_id).await?;
 
     let range = query.date_range()?;
-    let reports = store::fetch_reports(&state, governor_id, range.as_ref()).await?;
+    let reports = store::fetch_reports(&state.reports_store, governor_id, range.as_ref()).await?;
     let response = aggregate::summarize(reports, query.page.unwrap_or(NonZeroUsize::MIN));
 
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)))

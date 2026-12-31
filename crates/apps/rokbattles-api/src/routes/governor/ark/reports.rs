@@ -64,7 +64,8 @@ pub async fn get(
     ensure_governor_claim_for_user(&state, &session.user.discord_id, governor_id).await?;
 
     let receiver = format!("player_{governor_id}");
-    let mail = fetch_ark_battle_results_mail_by_id(&state, &receiver, &match_id).await?;
+    let mail =
+        fetch_ark_battle_results_mail_by_id(&state.reports_store, &receiver, &match_id).await?;
     let summary = mail.and_then(|mail| {
         match_ark_mails(vec![mail], Vec::new(), super::MATCH_DELTA_MILLIS)
             .first()

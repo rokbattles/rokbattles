@@ -20,9 +20,8 @@ use self::{
         parse_lohar_trial_loot_request,
     },
     store::{
-        fetch_barbarian_battle_mails, fetch_barbarian_fort_mails, fetch_baulur_mails,
-        fetch_kahar_treasure_mails, fetch_karuak_ceremony_mails, fetch_lohar_trial_mails,
-        fetch_marauder_battle_mails, fetch_marauder_encampment_mails,
+        fetch_battle_loot, fetch_fort_mails, fetch_kahar_treasure_mails,
+        fetch_karuak_ceremony_mails, fetch_npc_mails,
     },
     types::PersonalLootResponse,
 };
@@ -49,16 +48,14 @@ pub async fn get_barbarians(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
-    let mails = match request.npc {
-        query::BarbarianLootNpc::Barbarians => {
-            fetch_barbarian_battle_mails(&state, &mail_receiver, &time_match).await?
-        }
-        query::BarbarianLootNpc::Marauders => {
-            fetch_marauder_battle_mails(&state, &mail_receiver, &time_match).await?
-        }
-    };
+    let time_match = request.range.build_raw_mail_time_match();
+    let mails = fetch_battle_loot(
+        &state.reports_store,
+        &format!("player_{governor_id}"),
+        &time_match,
+        request.npc,
+    )
+    .await?;
     let groups = aggregate_personal_barbarian_loot(mails, &request);
     let response = PersonalLootResponse::new(request.range.start, request.range.end, groups);
 
@@ -77,9 +74,8 @@ pub async fn get_kahars_treasure(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
-    let mails = fetch_kahar_treasure_mails(&state, &mail_receiver, &time_match).await?;
+    let time_match = request.range.build_raw_mail_time_match();
+    let mails = fetch_kahar_treasure_mails(&state.reports_store, governor_id, &time_match).await?;
     let groups = aggregate_personal_kahar_treasure_loot(mails, &request.range);
     let response = PersonalLootResponse::new(request.range.start, request.range.end, groups);
 
@@ -98,11 +94,9 @@ pub async fn get_karuak_ceremony(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
+    let time_match = request.range.build_raw_mail_time_match();
     let mails = fetch_karuak_ceremony_mails(
-        &state,
-        &mail_receiver,
+        &state.reports_store,
         governor_id,
         request.boss_id,
         &time_match,
@@ -126,17 +120,9 @@ pub async fn get_barbarian_forts(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
-    let mails = match request.npc {
-        query::FortLootNpc::BarbarianForts => {
-            fetch_barbarian_fort_mails(&state, &mail_receiver, &time_match, request.level).await?
-        }
-        query::FortLootNpc::MarauderEncampments => {
-            fetch_marauder_encampment_mails(&state, &mail_receiver, &time_match, request.level)
-                .await?
-        }
-    };
+    let time_match = request.range.build_raw_mail_time_match();
+    let mails =
+        fetch_fort_mails(&state.reports_store, governor_id, &time_match, request.npc).await?;
     let groups = aggregate_personal_fort_loot(mails, &request);
     let response = PersonalLootResponse::new(request.range.start, request.range.end, groups);
 
@@ -155,15 +141,18 @@ pub async fn get_baulurs(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
-    let npc_types: &[i64] = match request.npc {
-        query::BaulurLootNpc::IronhandBaulur => &[102_000_055],
-        query::BaulurLootNpc::MiserKhaolak => &[102_000_063],
+    let time_match = request.range.build_raw_mail_time_match();
+    let npc_type = match request.npc {
+        query::BaulurLootNpc::IronhandBaulur => 102_000_055,
+        query::BaulurLootNpc::MiserKhaolak => 102_000_063,
     };
-    let mails =
-        fetch_baulur_mails(&state, &mail_receiver, governor_id, Some(npc_types), &time_match)
-            .await?;
+    let mails = fetch_npc_mails(
+        state.reports_store.barcanyonkillboss_collection(),
+        governor_id,
+        npc_type,
+        &time_match,
+    )
+    .await?;
     let groups = aggregate_personal_baulur_loot(mails, governor_id, request.npc, &request.range);
     let response = PersonalLootResponse::new(request.range.start, request.range.end, groups);
 
@@ -181,11 +170,14 @@ pub async fn get_lohars_trial(
 
     access.ensure_governor(&state, governor_id).await?;
 
-    let mail_receiver = format!("player_{governor_id}");
-    let time_match = request.range.build_mail_time_match();
-    let mails =
-        fetch_lohar_trial_mails(&state, &mail_receiver, governor_id, request.npc_id, &time_match)
-            .await?;
+    let time_match = request.range.build_raw_mail_time_match();
+    let mails = fetch_npc_mails(
+        state.reports_store.kill_elite_bar_report_collection(),
+        governor_id,
+        request.npc_id,
+        &time_match,
+    )
+    .await?;
 
     let groups = aggregate_personal_lohar_trial_loot(mails, governor_id, &request);
     let response = PersonalLootResponse::new(request.range.start, request.range.end, groups);

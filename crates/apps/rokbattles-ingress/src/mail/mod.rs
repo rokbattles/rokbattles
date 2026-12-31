@@ -6,7 +6,7 @@
 pub(crate) mod metadata;
 
 use mongodb::bson::DateTime;
-use rokbattles_mail_registry::is_processable_mail_type;
+use rokbattles_mail_registry::{MailProcessing, MailType};
 use serde_json::Value;
 
 use self::metadata::{extract_mail_id, extract_mail_type, extract_metadata};
@@ -16,6 +16,7 @@ use crate::{
 };
 
 const STATUS_PENDING: &str = "pending";
+pub(crate) const STATUS_MIGRATED: &str = "migrated";
 const STATUS_UNPROCESSABLE: &str = "unprocessable";
 
 /// Whether ingress inserted the mail or found its ID already stored.
@@ -100,7 +101,11 @@ pub(crate) async fn store(
 }
 
 fn insert_status_for_mail_type(mail_type: &str) -> &'static str {
-    if is_processable_mail_type(mail_type) { STATUS_PENDING } else { STATUS_UNPROCESSABLE }
+    match MailType::from_label(mail_type).map(MailType::processing) {
+        Some(MailProcessing::Process(_)) => STATUS_PENDING,
+        Some(MailProcessing::Migrated) => STATUS_MIGRATED,
+        Some(MailProcessing::Unprocessable) | None => STATUS_UNPROCESSABLE,
+    }
 }
 
 #[cfg(test)]
@@ -165,16 +170,29 @@ mod tests {
     }
 
     #[test]
-    fn status_mapping_marks_supported_processor_types_processable() {
-        assert_eq!(insert_status_for_mail_type("Battle"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("Rss"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("GhostCavKillBar"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("SystemBarbarianFort"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("SystemKaharTreasure"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("SystemKauKaruak"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("AllianceAOOBattleResults"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("AllianceAOOBattleInfo"), STATUS_PENDING);
-        assert_eq!(insert_status_for_mail_type("AllianceAOOIndividualResults"), STATUS_PENDING);
+    fn only_mail_with_active_processors_enters_the_queue() {
+        for label in ["Battle", "DuelBattle2"] {
+            assert_eq!(insert_status_for_mail_type(label), STATUS_PENDING, "{label}");
+        }
+        for label in [
+            "Rss",
+            "CarriageSentReport",
+            "BarCanyonKillBoss",
+            "KillEliteBarReport",
+            "GhostCavKillBar",
+            "EventMemberLootReport",
+            "SystemBarbarianFort",
+            "SystemKaharTreasure",
+            "SystemKauKaruak",
+            "AllianceAOOBattleResults",
+            "AllianceAOOBattleInfo",
+            "AllianceAOOIndividualResults",
+        ] {
+            assert_eq!(insert_status_for_mail_type(label), STATUS_MIGRATED, "{label}");
+        }
+        for label in ["ScoutReport", "SystemBundle", "Unknown"] {
+            assert_eq!(insert_status_for_mail_type(label), STATUS_UNPROCESSABLE, "{label}");
+        }
     }
 
     #[test]
@@ -185,14 +203,35 @@ mod tests {
                     "../../../../../samples/CarriageSentReport/Persistent.Mail.514413917806539823"
                 ),
                 "CarriageSentReport",
-                STATUS_PENDING,
+                STATUS_MIGRATED,
             ),
             (
                 include_bytes!(
                     "../../../../../samples/CarriageSentReport/Persistent.Mail.78351364177661381616"
                 ),
                 "CarriageSentReport",
-                STATUS_PENDING,
+                STATUS_MIGRATED,
+            ),
+            (
+                include_bytes!(
+                    "../../../../../samples/Alliance/Persistent.Mail.6906962177237730831"
+                ),
+                "AllianceAOOBattleResults",
+                STATUS_MIGRATED,
+            ),
+            (
+                include_bytes!(
+                    "../../../../../samples/Alliance/Persistent.Mail.102185425177177256731"
+                ),
+                "AllianceAOOBattleInfo",
+                STATUS_MIGRATED,
+            ),
+            (
+                include_bytes!(
+                    "../../../../../samples/Alliance/Persistent.Mail.6906964177237730831"
+                ),
+                "AllianceAOOIndividualResults",
+                STATUS_MIGRATED,
             ),
             (
                 include_bytes!(
@@ -226,6 +265,24 @@ mod tests {
             .expect("build raw mail document");
             assert_eq!(doc.get_str("status").expect("status"), expected_status);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn failed_metadata_insert_does_not_leave_mail_marked_migrated() {
+        let uri = std::env::var("MONGODB_TEST_URI").expect("set MONGODB_TEST_URI");
+        let client = Client::with_uri_str(uri).await.expect("connect");
+        let db = client.database(&format!("ingress_test_{}", ObjectId::new()));
+        let storage = Storage::new(db.clone());
+        storage.ensure_indexes().await.unwrap();
+        db.collection("v2_mail_metadata").insert_one(doc! {"id": "42"}).await.unwrap();
+        let mail = json!({"type": "Rss", "id": "42", "receiver": "player_1", "time": 1234});
+        let bytes = rokbattles_mail_codec::encode(&mail).unwrap();
+        let result = store_reconstructed(&storage, &bytes, "42", "ROKBattles/test").await;
+        let legacy = only_document(&db.collection("g_rok_mails")).await;
+        db.drop().await.unwrap();
+        assert!(matches!(result, Err(ApiError::Database)));
+        assert_eq!(legacy.get_str("status").unwrap(), "error");
     }
 
     #[tokio::test]
@@ -304,7 +361,7 @@ mod tests {
         assert_eq!(outcomes, ["skipped", "stored"]);
 
         let original = only_document(&legacy).await;
-        assert_eq!(original.get_str("status").expect("status"), "pending");
+        assert_eq!(original.get_str("status").expect("status"), STATUS_MIGRATED);
         let source = original.get_document("mail").expect("legacy mail");
         let compressed = source.get_binary_generic("binary").expect("binary");
         assert_eq!(zstd::decode_all(compressed.as_slice()).expect("decompress"), bytes);

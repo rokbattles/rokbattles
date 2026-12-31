@@ -1,73 +1,34 @@
-//! Reads processed carriage reports and normalizes values for aggregation.
+//! Read transfer reports from the game's CarriageSentReport mail.
 
 use futures::{TryStream, TryStreamExt};
-use mongodb::{
-    bson::{Bson, doc},
-    options::FindOptions,
-};
-use rokbattles_bson::{bson_to_f64, bson_to_i64_exact, bson_to_i64_loose};
-use serde::Deserialize;
+use mongodb::bson::{Bson, Document, doc};
+use rokbattles_bson::{bson_to_f64, bson_to_i64_exact, bson_to_i64_loose, nested_document};
 
 use super::aggregate::{Direction, ResourceAmount, TransferReport};
 use crate::{
-    error::ApiError, routes::governor::date_range::GovernorDateRange, state::AppState,
+    db::ReportsStore, error::ApiError, routes::governor::date_range::GovernorDateRange,
     time_utils::normalize_bson_timestamp_millis,
 };
 
-#[derive(Deserialize)]
-struct CarriageDocument {
-    metadata: Metadata,
-    carriage: Carriage,
-}
-
-#[derive(Deserialize)]
-struct Metadata {
-    mail_id: String,
-    mail_time: Bson,
-}
-
-#[derive(Deserialize)]
-struct Carriage {
-    target_id: i64,
-    target_name: String,
-    active: bool,
-    resources: Vec<Resource>,
-    tax: Option<Bson>,
-}
-
-#[derive(Deserialize)]
-struct Resource {
-    #[serde(rename = "type")]
-    kind: i64,
-    value: Bson,
-}
-
 /// Returns the governor's reports within the requested UTC date range.
 pub(super) async fn fetch_reports(
-    state: &AppState,
+    store: &ReportsStore,
     governor_id: i64,
     range: Option<&GovernorDateRange>,
 ) -> Result<Vec<TransferReport>, ApiError> {
-    let filter = doc! { "metadata.mail_receiver": format!("player_{governor_id}") };
-    let options = FindOptions::builder()
+    let cursor = store
+        .carriage_collection()
+        .find(doc! { "receiver": format!("player_{governor_id}") })
         .projection(doc! {
             "_id": 0,
-            "metadata.mail_id": 1,
-            "metadata.mail_time": 1,
-            "carriage.target_id": 1,
-            "carriage.target_name": 1,
-            "carriage.active": 1,
-            "carriage.resources": 1,
-            "carriage.tax": 1,
+            "id": 1,
+            "time": 1,
+            "body.content.SendPlayerId": 1,
+            "body.content.SenderName": 1,
+            "body.content.Active": 1,
+            "body.content.Ress": 1,
+            "body.content.Tax": 1,
         })
-        .build();
-
-    let cursor = state
-        .reports_store
-        .carriage_collection()
-        .clone_with_type::<CarriageDocument>()
-        .find(filter)
-        .with_options(options)
         .await
         .map_err(internal_mongo)?;
 
@@ -79,12 +40,12 @@ async fn collect_transfer_reports<S>(
     range: Option<&GovernorDateRange>,
 ) -> Result<Vec<TransferReport>, ApiError>
 where
-    S: TryStream<Ok = CarriageDocument, Error = mongodb::error::Error> + Unpin,
+    S: TryStream<Ok = Document, Error = mongodb::error::Error> + Unpin,
 {
     let mut reports = Vec::new();
 
     while let Some(document) = documents.try_next().await.map_err(internal_mongo)? {
-        if let Some(report) = document.into_transfer_report(range) {
+        if let Some(report) = transfer_report(&document, range) {
             reports.push(report);
         }
     }
@@ -96,70 +57,126 @@ fn internal_mongo(error: mongodb::error::Error) -> ApiError {
     ApiError::internal(error.to_string())
 }
 
-impl CarriageDocument {
-    fn into_transfer_report(self, range: Option<&GovernorDateRange>) -> Option<TransferReport> {
-        let Self { metadata, carriage } = self;
-
-        // Apply date bounds after normalization so the stored timestamp unit
-        // does not change which reports are included.
-        let timestamp_millis = normalize_bson_timestamp_millis(Some(&metadata.mail_time))?;
-        if let Some(range) = range
-            && !(range.start_millis..range.end_millis).contains(&timestamp_millis)
-        {
-            return None;
-        }
-
-        let raw_timestamp = bson_to_i64_loose(&metadata.mail_time).unwrap_or(timestamp_millis);
-        let resources = carriage
-            .resources
-            .into_iter()
-            .filter(|resource| matches!(resource.kind, 1..=4))
-            .filter_map(|resource| {
-                let amount = bson_to_i64_exact(&resource.value).filter(|amount| *amount > 0)?;
-                Some(ResourceAmount { kind: resource.kind, amount })
-            })
-            .collect();
-
-        // The processor uses zero when tax is absent.
-        let tax =
-            carriage.tax.as_ref().and_then(bson_to_f64).filter(|rate| *rate > 0.0 && *rate <= 1.0);
-
-        Some(TransferReport {
-            mail_id: metadata.mail_id,
-            timestamp_millis,
-            raw_timestamp,
-            governor_id: carriage.target_id,
-            name: carriage.target_name,
-            direction: if carriage.active { Direction::Sent } else { Direction::Received },
-            resources,
-            tax,
-        })
+fn transfer_report(mail: &Document, range: Option<&GovernorDateRange>) -> Option<TransferReport> {
+    // Apply date bounds after normalization so the stored timestamp unit
+    // does not change which reports are included.
+    let time = mail.get("time")?;
+    let timestamp_millis = normalize_bson_timestamp_millis(Some(time))?;
+    if let Some(range) = range
+        && !(range.start_millis..range.end_millis).contains(&timestamp_millis)
+    {
+        return None;
     }
+
+    let content = nested_document(mail, &["body", "content"])?;
+    let resources = content
+        .get_array("Ress")
+        .ok()?
+        .iter()
+        .filter_map(|resource| {
+            let resource = resource.as_document()?;
+            let kind = bson_to_i64_exact(resource.get("Type")?)?;
+            let amount = bson_to_i64_exact(resource.get("Value")?)?;
+            (matches!(kind, 1..=4) && amount > 0).then_some(ResourceAmount { kind, amount })
+        })
+        .collect();
+
+    let direction = match content.get("Active") {
+        Some(Bson::Boolean(true)) => Direction::Sent,
+        Some(Bson::Boolean(false) | Bson::Null) | None => Direction::Received,
+        _ => return None,
+    };
+    let tax = content.get("Tax").and_then(bson_to_f64).filter(|rate| *rate > 0.0 && *rate <= 1.0);
+
+    Some(TransferReport {
+        mail_id: mail.get_str("id").ok()?.to_owned(),
+        timestamp_millis,
+        raw_timestamp: bson_to_i64_loose(time).unwrap_or(timestamp_millis),
+        governor_id: bson_to_i64_exact(content.get("SendPlayerId")?)?,
+        name: content.get_str("SenderName").ok()?.to_owned(),
+        direction,
+        resources,
+        tax,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use futures::stream;
-    use mongodb::bson::from_document;
 
     use super::*;
 
     const START_MILLIS: i64 = 1_735_689_600_000;
     const END_MILLIS: i64 = START_MILLIS + 86_400_000;
 
-    fn projected_mail(id: &str, time: impl Into<Bson>) -> CarriageDocument {
+    fn projected_mail(id: &str, time: impl Into<Bson>) -> Document {
         let time: Bson = time.into();
-        from_document(doc! {
-            "metadata": { "mail_id": id, "mail_time": time },
-            "carriage": {
-                "target_id": 12_i64,
-                "target_name": "Fixture",
-                "active": true,
-                "resources": [{ "type": 1_i64, "value": 100_i64 }],
-                "tax": 0.1,
-            },
-        })
-        .expect("valid projected carriage mail")
+        doc! {
+            "id": id,
+            "time": time,
+            "body": { "content": {
+                "SendPlayerId": 12,
+                "SenderName": "Fixture",
+                "Active": true,
+                "Ress": [{ "Type": 1, "Value": 100 }],
+                "Tax": 0.1,
+            } },
+        }
+    }
+
+    #[test]
+    fn missing_or_null_direction_and_tax_mean_received_without_tax() {
+        for nulls in [false, true] {
+            let mut mail = projected_mail("received", START_MILLIS);
+            let content =
+                mail.get_document_mut("body").unwrap().get_document_mut("content").unwrap();
+            for field in ["Active", "Tax"] {
+                if nulls {
+                    content.insert(field, Bson::Null);
+                } else {
+                    content.remove(field);
+                }
+            }
+            let report = transfer_report(&mail, None).expect("received report");
+            assert_eq!(report.direction, Direction::Received);
+            assert_eq!(report.tax, None);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local MongoDB server in MONGODB_TEST_URI"]
+    async fn raw_carriage_projection_scopes_transfers_by_receiver() {
+        let uri = std::env::var("MONGODB_TEST_URI").expect("set MONGODB_TEST_URI");
+        let client = mongodb::Client::with_uri_str(uri).await.expect("connect");
+        let db = client.database(&format!("carriage_test_{}", mongodb::bson::oid::ObjectId::new()));
+        let store = ReportsStore::new(db.clone());
+        let sent: Document = serde_json::from_str(include_str!(
+            "../../../../../../../../samples/CarriageSentReport/Persistent.Mail.78351364177661381616.json"
+        )).unwrap();
+        let received: Document = serde_json::from_str(include_str!(
+            "../../../../../../../../samples/CarriageSentReport/Persistent.Mail.514413917806539823.json"
+        )).unwrap();
+        db.collection::<Document>("v2_mail_CarriageSentReport")
+            .insert_many([sent, received])
+            .await
+            .unwrap();
+
+        let sent = fetch_reports(&store, 206178820, None).await.unwrap();
+        let received = fetch_reports(&store, 199895292, None).await.unwrap();
+        db.drop().await.unwrap();
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].mail_id, "78351364177661381616");
+        assert_eq!(sent[0].timestamp_millis, 1_776_613_816_945);
+        assert_eq!(sent[0].governor_id, 200231246);
+        assert_eq!(sent[0].name, "Halli 1");
+        assert_eq!(sent[0].direction, Direction::Sent);
+        assert_eq!(sent[0].tax, Some(0.10000000149011612));
+        assert_eq!(sent[0].resources, [ResourceAmount { kind: 1, amount: 4_444_444 }]);
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].direction, Direction::Received);
+        assert_eq!(received[0].tax, None);
+        assert_eq!(received[0].resources, [ResourceAmount { kind: 2, amount: 2_213_707 }]);
     }
 
     #[tokio::test]

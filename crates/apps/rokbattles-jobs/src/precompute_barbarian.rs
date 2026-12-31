@@ -7,7 +7,7 @@ use mongodb::{
     Collection,
     bson::{Bson, DateTime, Document, doc},
 };
-use rokbattles_api::db::{ReportsStore, exclude_test_client_filter};
+use rokbattles_api::db::{ReportsStore, battle_loot};
 use rokbattles_bson::nested_value as nested_bson;
 
 use crate::{
@@ -41,7 +41,8 @@ pub async fn precompute_barbarian_data(
         })
         .collect::<BTreeMap<_, _>>();
     let (mut aggregate, mut stats) =
-        read_observed_barbarian_reports(reports_store.battle_collection(), &target_by_kind).await?;
+        read_observed_barbarian_reports(reports_store.raw_battle_collection(), &target_by_kind)
+            .await?;
     let precomputed = reports_store.precomputed_barbarian_collection();
     let refreshed_at = DateTime::now();
 
@@ -61,28 +62,11 @@ async fn read_observed_barbarian_reports(
     source: &Collection<Document>,
     target_by_kind: &BTreeMap<i32, TargetMetadata>,
 ) -> Result<(BTreeMap<TargetKey, LevelStats>, BarbarianPrecomputeStats), JobsError> {
-    let mut filter = exclude_test_client_filter();
-    filter.insert(
-        "opponents",
-        doc! {
-            "$elemMatch": {
-                "player_id": -2,
-                "npc.type": { "$in": target_by_kind.keys().copied().collect::<Vec<_>>() },
-                "npc.b_type": { "$in": [BARBARIAN_B_TYPE, MARAUDER_B_TYPE] },
-            },
-        },
-    );
-    let mut cursor = source
-        .find(filter)
-        .projection(doc! {
-            "_id": 0,
-            "opponents.player_id": 1,
-            "opponents.npc.type": 1,
-            "opponents.npc.b_type": 1,
-            "opponents.npc.experience": 1,
-            "opponents.npc.loot": 1,
-        })
-        .await?;
+    let opponent = doc! {
+        "npc.type": { "$in": target_by_kind.keys().copied().collect::<Vec<_>>() },
+        "npc.b_type": { "$in": [BARBARIAN_B_TYPE, MARAUDER_B_TYPE] },
+    };
+    let mut cursor = source.aggregate(battle_loot::pipeline(opponent, None)).await?;
 
     let mut aggregate = target_by_kind
         .values()

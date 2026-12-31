@@ -99,7 +99,7 @@ impl DailyBucket {
 
 /// Aggregate each projected document as its cursor batch arrives, without retaining
 /// the complete report history in memory.
-pub(crate) async fn aggregate_resources<S>(
+pub(super) async fn aggregate_resources<S>(
     mut mails: S,
     range: &GovernorDateRange,
 ) -> Result<AggregatedResources, ApiError>
@@ -114,9 +114,7 @@ where
     while let Some(mail) =
         mails.try_next().await.map_err(|error| ApiError::internal(error.to_string()))?
     {
-        let Some(event_time_millis) = extract_event_time_millis(
-            mail.metadata.as_ref().and_then(|metadata| metadata.mail_time.as_ref()),
-        ) else {
+        let Some(event_time_millis) = extract_event_time_millis(mail.time.as_ref()) else {
             continue;
         };
 
@@ -124,7 +122,7 @@ where
             continue;
         }
 
-        let Some(rss) = mail.rss else {
+        let Some(rss) = mail.body.and_then(|body| body.content) else {
             continue;
         };
 
@@ -148,7 +146,7 @@ where
             day.add_crystals_gain(crystals_total);
         }
 
-        let Some(resource_type) = rss.rss_type.as_ref().and_then(parse_i64_loose) else {
+        let Some(resource_type) = rss.resource_type.as_ref().and_then(parse_i64_loose) else {
             continue;
         };
 
@@ -156,7 +154,7 @@ where
             continue;
         }
 
-        let Some(split) = split_from_values(rss.rss_value.as_ref(), rss.rss_bonus.as_ref()) else {
+        let Some(split) = split_from_values(rss.value.as_ref(), rss.bonus.as_ref()) else {
             continue;
         };
         if split.total == 0 {
@@ -220,10 +218,9 @@ fn parse_i64_loose(value: &Bson) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        super::store::{MailMetadataDocument, RssSectionDocument},
-        *,
-    };
+    use mongodb::bson::{doc, from_document};
+
+    use super::*;
 
     #[test]
     fn split_from_values_floors_total_and_bonus_then_subtracts() {
@@ -259,6 +256,25 @@ mod tests {
             extract_event_time_millis(Some(&Bson::Int64(1_739_960_800_000_000))),
             Some(1_739_960_800_000)
         );
+    }
+
+    #[tokio::test]
+    async fn older_gathering_mail_without_crystals_still_counts_the_resource() {
+        let mail: RssMailDocument = serde_json::from_str(include_str!(
+            "../../../../../../../samples/Rss/Persistent.Mail.118801516499340535.json"
+        ))
+        .unwrap();
+        let range = GovernorDateRange {
+            start_millis: 1_649_894_400_000,
+            end_millis: 1_649_980_800_000,
+            start: "2022-04-14".into(),
+            end: "2022-04-14".into(),
+        };
+        let result = aggregate_resources(futures::stream::iter([Ok(mail)]), &range).await.unwrap();
+
+        assert_eq!(result.total_reports, 1);
+        assert_eq!(result.crystals_gain.total, 0);
+        assert_eq!(find_daily_total(&result.daily[0], 3), Some(260));
     }
 
     #[tokio::test]
@@ -373,14 +389,15 @@ mod tests {
         rss_bonus: f64,
         crystals_gain: f64,
     ) -> RssMailDocument {
-        RssMailDocument {
-            metadata: Some(MailMetadataDocument { mail_time: Some(Bson::Int64(mail_time)) }),
-            rss: Some(RssSectionDocument {
-                rss_type: Some(Bson::Int64(rss_type)),
-                rss_value: Some(Bson::Double(rss_value)),
-                rss_bonus: Some(Bson::Double(rss_bonus)),
-                crystals_gain: Some(Bson::Double(crystals_gain)),
-            }),
-        }
+        from_document(doc! {
+            "time": mail_time,
+            "body": { "content": {
+                "ResType": rss_type,
+                "ResValue": rss_value,
+                "talentAdd": rss_bonus,
+                "ResCollectCrystal": crystals_gain,
+            } },
+        })
+        .expect("projected gathering mail")
     }
 }

@@ -15,6 +15,13 @@ pub(super) struct Cursor {
     issued_at: i64,
 }
 
+impl Feed {
+    fn cursor_version(self) -> u8 {
+        // Processed reports and raw mail have independent ObjectIds.
+        if self == Self::Battles { 1 } else { 2 }
+    }
+}
+
 impl Cursor {
     pub fn encode(
         feed: Feed,
@@ -23,7 +30,7 @@ impl Cursor {
         now: i64,
     ) -> Result<String, ApiError> {
         let cursor = Self {
-            version: 1,
+            version: feed.cursor_version(),
             feed,
             player_id,
             after: after.map(|id| id.to_hex()),
@@ -51,12 +58,21 @@ impl Cursor {
         let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_error| invalid())?;
         let cursor: Self = serde_json::from_slice(&bytes).map_err(|_error| invalid())?;
 
-        if cursor.version != 1
-            || cursor.feed != feed
+        if cursor.feed != feed
             || cursor.player_id != player_id
             || cursor.issued_at <= 0
             || cursor.issued_at > now
         {
+            return Err(invalid());
+        }
+
+        if cursor.version == 1 && feed.cursor_version() == 2 {
+            return Err(ApiError::Gone(
+                "This feed changed storage. Restart without a cursor to scan the available 90 days"
+                    .into(),
+            ));
+        }
+        if cursor.version != feed.cursor_version() {
             return Err(invalid());
         }
 
@@ -88,6 +104,27 @@ mod tests {
                 Cursor::decode(&value, Feed::Resources, Some(42), NOW + WINDOW_MILLIS + 1),
                 Err(ApiError::Gone(_))
             ));
+        }
+    }
+
+    #[test]
+    fn retired_collection_bookmarks_cannot_silently_skip_raw_mail() {
+        for feed in Feed::ALL {
+            let id = ObjectId::new();
+            let old = Cursor {
+                version: 1,
+                feed,
+                player_id: Some(42),
+                after: Some(id.to_hex()),
+                issued_at: NOW,
+            };
+            let value = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&old).unwrap());
+            let result = Cursor::decode(&value, feed, Some(42), NOW);
+            if feed == Feed::Battles {
+                assert_eq!(result.unwrap(), Some(id));
+            } else {
+                assert!(matches!(result, Err(ApiError::Gone(_))));
+            }
         }
     }
 

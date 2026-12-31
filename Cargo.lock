@@ -4622,6 +4622,7 @@ dependencies = [
  "reqwest 0.12.28",
  "ring",
  "rokbattles-bson",
+ "rokbattles-mail-processor-battle",
  "rustc-hash 2.1.4",
  "serde",
  "serde_json",
@@ -4785,6 +4786,7 @@ dependencies = [
  "rokbattles-drastc",
  "rustc-hash 2.1.4",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-cron-scheduler",
@@ -4817,47 +4819,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rokbattles-mail-processor-alliance-aoo-battle-info"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-alliance-aoo-battle-results"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-alliance-aoo-individual-results"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-barcanyonkillboss"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
 name = "rokbattles-mail-processor-battle"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-carriagesentreport"
 version = "1.9.8"
 dependencies = [
  "rokbattles-mail-sdk",
@@ -4873,71 +4835,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rokbattles-mail-processor-eventmemberlootreport"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-ghostcavkillbar"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-killelitebarreport"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-rss"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-system-barbarianfort"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-system-kahartreasure"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "rokbattles-mail-processor-system-kaukaruak"
-version = "1.9.8"
-dependencies = [
- "rokbattles-mail-sdk",
- "serde_json",
-]
-
-[[package]]
 name = "rokbattles-mail-reconstructor"
 version = "1.9.8"
 dependencies = [
  "base64 0.23.1",
  "flate2",
  "rokbattles-mail-codec",
- "rokbattles-mail-processor-ghostcavkillbar",
- "rokbattles-mail-processor-system-barbarianfort",
- "rokbattles-mail-processor-system-kaukaruak",
  "rokbattles-mail-registry",
  "rustc-hash 2.1.4",
  "serde",
@@ -4949,20 +4852,8 @@ dependencies = [
 name = "rokbattles-mail-registry"
 version = "1.9.8"
 dependencies = [
- "rokbattles-mail-processor-alliance-aoo-battle-info",
- "rokbattles-mail-processor-alliance-aoo-battle-results",
- "rokbattles-mail-processor-alliance-aoo-individual-results",
- "rokbattles-mail-processor-barcanyonkillboss",
  "rokbattles-mail-processor-battle",
- "rokbattles-mail-processor-carriagesentreport",
  "rokbattles-mail-processor-duelbattle2",
- "rokbattles-mail-processor-eventmemberlootreport",
- "rokbattles-mail-processor-ghostcavkillbar",
- "rokbattles-mail-processor-killelitebarreport",
- "rokbattles-mail-processor-rss",
- "rokbattles-mail-processor-system-barbarianfort",
- "rokbattles-mail-processor-system-kahartreasure",
- "rokbattles-mail-processor-system-kaukaruak",
  "rokbattles-mail-sdk",
  "serde_json",
 ]
