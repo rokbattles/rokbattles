@@ -2,12 +2,7 @@ packages:
   - packages/*
 
 allowBuilds:
-  "@parcel/watcher": true
-  "@swc/core": true
   "@tailwindcss/oxide": true
-  esbuild: true
-  sharp: false
-  workerd: true
 
 overrides:
   "@tailwindcss/typography>postcss-selector-parser": "6.1.6"
