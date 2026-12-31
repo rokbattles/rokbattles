@@ -189,7 +189,9 @@ pub(super) async fn consent(
         masked_email: mask_email(&session.user.email),
         permissions: request.scopes.iter().copied().map(Scope::info).collect(),
         can_add_and_read: request.scopes.contains(&Scope::GovernorBindsWrite)
-            && request.scopes.contains(&Scope::GovernorDataRead),
+            && [Scope::GovernorDataRead, Scope::GovernorOverlayRead]
+                .iter()
+                .any(|scope| request.scopes.contains(scope)),
     }))
 }
 

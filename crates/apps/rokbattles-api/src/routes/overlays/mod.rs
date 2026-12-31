@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod aggregate;
+pub(super) mod mine;
+mod pairings;
 mod store;
 
 const NO_STORE: [(&str, &str); 2] =
@@ -288,23 +290,29 @@ pub async fn battles(
     Path(token): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (governor, settings) = token_claim(&state, &token).await?;
+
+    Ok((NO_STORE, recent_battles(&state, governor, &settings).await?))
+}
+
+async fn recent_battles(
+    state: &AppState,
+    governor: i64,
+    settings: &Settings,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let now = DateTime::now().timestamp_millis();
 
-    let reports = store::fetch_reports(&state, governor, settings.limit, now).await?;
+    let reports = store::fetch_reports(state, governor, settings.limit, now).await?;
     let mut items = aggregate::aggregate(reports);
 
     items.retain(|item| item.expires_at > now);
     items.truncate(settings.limit);
 
-    Ok((
-        NO_STORE,
-        Json(serde_json::json!({
-            "items": items,
-            "serverTime": now,
-            "pollIntervalMs": 3000,
-            "branding": settings.branding
-        })),
-    ))
+    Ok(Json(serde_json::json!({
+        "items": items,
+        "serverTime": now,
+        "pollIntervalMs": 3000,
+        "branding": settings.branding
+    })))
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ pub struct Oidc {
     pub(crate) profile_limiter: RateLimiter,
     pub(crate) governor_binds_read_limiter: RateLimiter,
     pub(crate) governor_data_read_limiter: RateLimiter,
+    pub(crate) governor_overlay_read_limiter: RateLimiter,
 }
 
 impl Oidc {
@@ -70,6 +71,7 @@ impl Oidc {
             profile_limiter: RateLimiter::new(mode, 120, Duration::from_millis(250)),
             governor_binds_read_limiter: RateLimiter::new(mode, 120, Duration::from_millis(250)),
             governor_data_read_limiter: RateLimiter::new(mode, 120, Duration::from_millis(250)),
+            governor_overlay_read_limiter: RateLimiter::new(mode, 120, Duration::from_millis(250)),
         })
     }
 
@@ -107,6 +109,8 @@ pub(crate) enum Scope {
     GovernorBindsWrite,
     #[serde(rename = "governor.data:read")]
     GovernorDataRead,
+    #[serde(rename = "governor.overlay:read")]
+    GovernorOverlayRead,
 }
 
 #[derive(Clone, Serialize)]
@@ -116,12 +120,13 @@ pub(crate) struct ScopeInfo {
 }
 
 impl Scope {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::OpenId,
         Self::ProfileRead,
         Self::GovernorBindsRead,
         Self::GovernorBindsWrite,
         Self::GovernorDataRead,
+        Self::GovernorOverlayRead,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -131,11 +136,18 @@ impl Scope {
             Self::GovernorBindsRead => "governor.binds:read",
             Self::GovernorBindsWrite => "governor.binds:write",
             Self::GovernorDataRead => "governor.data:read",
+            Self::GovernorOverlayRead => "governor.overlay:read",
         }
     }
 
     fn is_governor_scope(self) -> bool {
-        matches!(self, Self::GovernorBindsRead | Self::GovernorBindsWrite | Self::GovernorDataRead)
+        matches!(
+            self,
+            Self::GovernorBindsRead
+                | Self::GovernorBindsWrite
+                | Self::GovernorDataRead
+                | Self::GovernorOverlayRead
+        )
     }
 
     pub(crate) fn info(self) -> ScopeInfo {
@@ -148,6 +160,9 @@ impl Scope {
             }
             Self::GovernorDataRead => {
                 "View battle reports, loot, and resources for your primary and shared binds, including binds added later."
+            }
+            Self::GovernorOverlayRead => {
+                "View overlay settings, recent battles, and commander pairing totals for your primary and shared binds, including binds added later."
             }
         };
 
