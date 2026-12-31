@@ -71,12 +71,7 @@ const iconicColors = ["#a1a1aa", "#2563eb", "#0891b2", "#7c3aed", "#d97706", "#e
 
 type MetricKey = "dps" | "sps" | "tps" | "hps";
 type InscriptionKey =
-  | "special"
-  | "rare"
-  | "common"
-  | "specialCommon"
-  | "rareCommon"
-  | "commonCommon";
+  "special" | "rare" | "common" | "specialCommon" | "rareCommon" | "commonCommon";
 
 function formatBattleTempoValue(
   value: number,

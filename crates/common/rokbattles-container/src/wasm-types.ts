@@ -1,11 +1,5 @@
 export type JsonValue =
-  | null
-  | boolean
-  | number
-  | bigint
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  null | boolean | number | bigint | string | JsonValue[] | { [key: string]: JsonValue };
 export type TerritoryResourceKind = "food" | "wood" | "stone" | "coin" | "crystal";
 export type TerritoryLandmarkKind = "village" | "cave";
 export type TerritoryStructureKind = "pass" | "holy-site" | "ancient-battlefield" | "bastion";

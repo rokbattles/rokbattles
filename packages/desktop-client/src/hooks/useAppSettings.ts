@@ -12,11 +12,7 @@ import {
 } from "../lib/tauri-client.ts";
 
 type PendingSetting =
-  | "auto_update"
-  | "auto_start"
-  | "start_in_tray"
-  | "close_behavior"
-  | "discord_presence";
+  "auto_update" | "auto_start" | "start_in_tray" | "close_behavior" | "discord_presence";
 
 type UseAppSettingsResult = {
   settings: AppSettings | null;

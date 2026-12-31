@@ -6,8 +6,7 @@ type GeneralSettings = {
 };
 
 type AppUpdate =
-  | ({ section: "general" } & GeneralSettings)
-  | { section: "authorization"; redirectUris: string[] };
+  ({ section: "general" } & GeneralSettings) | { section: "authorization"; redirectUris: string[] };
 
 type AppRegistration = { name: string; acceptTerms: boolean };
 
