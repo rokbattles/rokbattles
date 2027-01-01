@@ -1,6 +1,6 @@
 //! API configuration loaded from environment variables.
 
-use std::{env, fmt};
+use std::{env, fmt, path::PathBuf};
 
 use crate::rate_limit::RateLimitMode;
 
@@ -14,6 +14,7 @@ pub struct Config {
     pub discord_client_secret: String,
     pub discord_redirect_uri: String,
     pub kdmt_token: Option<String>,
+    pub rgi_model_path: Option<PathBuf>,
     pub turnstile_secret_key: Option<String>,
     pub turnstile_hostnames: Vec<String>,
 }
@@ -56,6 +57,11 @@ impl Config {
             ConfigError::Invalid { key: "RATE_LIMIT_MODE", expected: "local or cloudflare" }
         })?;
         let kdmt_token = lookup("KDMT_TOKEN").filter(|value| !value.trim().is_empty());
+        let rgi_model_path = lookup("RGI_MODEL_PATH")
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
         let turnstile_secret_key =
             lookup("TURNSTILE_SECRET_KEY").filter(|value| !value.trim().is_empty());
         let turnstile_hostnames = lookup("TURNSTILE_HOSTNAMES")
@@ -74,6 +80,7 @@ impl Config {
             discord_client_secret,
             discord_redirect_uri,
             kdmt_token,
+            rgi_model_path,
             turnstile_secret_key,
             turnstile_hostnames,
         })
@@ -114,6 +121,7 @@ mod tests {
         assert_eq!(cfg.discord_client_secret, "discord-client-secret");
         assert_eq!(cfg.discord_redirect_uri, "https://example.com/proxy/v1/auth/discord/callback");
         assert_eq!(cfg.kdmt_token, None);
+        assert_eq!(cfg.rgi_model_path, None);
         assert_eq!(cfg.turnstile_secret_key, None);
         assert!(cfg.turnstile_hostnames.is_empty());
     }
@@ -128,6 +136,7 @@ mod tests {
             ("DISCORD_REDIRECT_URI", "https://example.test/callback?code=synthetic-code"),
             ("RATE_LIMIT_MODE", "cloudflare"),
             ("KDMT_TOKEN", "synthetic-kdmt-token"),
+            ("RGI_MODEL_PATH", "/private/test-model.zst"),
             ("TURNSTILE_SECRET_KEY", "synthetic-turnstile-secret"),
             ("TURNSTILE_HOSTNAMES", "first.example.test, second.example.test"),
         ])))
@@ -136,6 +145,24 @@ mod tests {
         // Check the entire allowlist in both Debug formats, including future fields.
         assert_eq!(format!("{cfg:?}"), "Config { rate_limit_mode: Cloudflare, .. }");
         assert_eq!(format!("{cfg:#?}"), "Config {\n    rate_limit_mode: Cloudflare,\n    ..\n}");
+    }
+
+    #[test]
+    fn rgi_requires_a_nonblank_model_path() {
+        for (path, expected) in
+            [("", None), ("  ", None), (" model.json.zst ", Some(PathBuf::from("model.json.zst")))]
+        {
+            let cfg = Config::from_lookup(lookup(FxHashMap::from_iter([
+                ("RATE_LIMIT_MODE", "local"),
+                ("MONGODB_URI", "mongodb://localhost/rokbattles"),
+                ("DISCORD_CLIENT_ID", "client"),
+                ("DISCORD_CLIENT_SECRET", "secret"),
+                ("DISCORD_REDIRECT_URI", "https://example.com/callback"),
+                ("RGI_MODEL_PATH", path),
+            ])))
+            .expect("config");
+            assert_eq!(cfg.rgi_model_path, expected);
+        }
     }
 
     #[test]

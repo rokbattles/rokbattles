@@ -33,3 +33,7 @@ dist-ssr
 *.sln
 *.sw?
 .wrangler
+/ml/
+/models/
+*.json.zst*
+*.json.part

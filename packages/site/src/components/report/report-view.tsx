@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ReportEntryList } from "@/components/report/report-entry-list";
 import { ReportLoadingState } from "@/components/report/report-loading-state";
 import { ReportOverviewCard } from "@/components/report/report-overview-card";
+import { ReportRgiTimeline } from "@/components/report/report-rgi-timeline";
 import { ReportStatusMessage } from "@/components/report/report-status-message";
 import { Button } from "@/components/ui/button";
 import { Divider } from "@/components/ui/divider";
@@ -89,6 +90,7 @@ export function ReportView({ id }: ReportViewProps) {
               <Divider />
             </>
           ) : null}
+          {data?.mail?.rgi ? <ReportRgiTimeline replay={data.mail.rgi} /> : null}
           <ReportEntryList key={normalizedId} entries={entries} />
         </div>
       )}

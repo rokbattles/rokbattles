@@ -30,7 +30,7 @@ pub(super) fn build_battle_detail_filter(report_id: &str) -> Document {
     }
 }
 
-pub(super) fn build_battle_detail_projection() -> Document {
+pub(super) fn build_battle_detail_projection(include_rgi: bool) -> Document {
     let mut projection = Document::new();
     projection.insert("_id", 0);
 
@@ -190,6 +190,20 @@ pub(super) fn build_battle_detail_projection() -> Document {
         projection.insert(field, 1);
     }
 
+    if include_rgi {
+        for field in [
+            "sender.camp_id",
+            "sender.server_season",
+            "opponents.camp_id",
+            "timeline.sampling.tick",
+            "timeline.sampling.count",
+            "timeline.events.tick",
+            "timeline.events.type",
+            "timeline.events.count",
+        ] {
+            projection.insert(field, 1);
+        }
+    }
     projection
 }
 
@@ -198,6 +212,7 @@ pub(super) fn map_battle_detail_document(document: &Document) -> Option<BattleRe
     let metadata = map_detail_metadata(document)?;
 
     Some(BattleReportDetail {
+        rgi: None,
         prokingdoms_url: BattleMapContext::from_document(document, metadata.mail_time)
             .prokingdoms_url(),
         metadata,
@@ -532,7 +547,7 @@ mod tests {
 
     #[test]
     fn includes_required_fields_in_projection() {
-        let projection = build_battle_detail_projection();
+        let projection = build_battle_detail_projection(false);
 
         for field in [
             "metadata.gs_id",
@@ -550,6 +565,20 @@ mod tests {
 
         assert_eq!(projection.get_i32("metadata.mail_id").ok(), Some(1));
         assert_eq!(projection.get_i32("metadata.schema").ok(), Some(1));
+        let with_rgi = build_battle_detail_projection(true);
+        for key in [
+            "timeline.sampling.tick",
+            "timeline.sampling.count",
+            "timeline.events.tick",
+            "timeline.events.count",
+            "timeline.events.type",
+            "sender.camp_id",
+            "sender.server_season",
+            "opponents.camp_id",
+        ] {
+            assert!(!projection.contains_key(key), "{key}");
+            assert_eq!(with_rgi.get_i32(key), Ok(1), "{key}");
+        }
         assert_eq!(projection.get_i32("sender.structure_id").ok(), Some(1));
         assert_eq!(projection.get_i32("sender.character_type").ok(), Some(1));
         assert_eq!(projection.get_i32("opponents.structure_id").ok(), Some(1));

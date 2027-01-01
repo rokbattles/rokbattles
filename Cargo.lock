@@ -4622,6 +4622,7 @@ dependencies = [
  "reqwest 0.12.28",
  "ring",
  "rokbattles-bson",
+ "rokbattles-rgi",
  "rustc-hash 2.1.4",
  "serde",
  "serde_json",
@@ -5012,6 +5013,16 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zstd",
+]
+
+[[package]]
+name = "rokbattles-rgi"
+version = "1.9.8"
+dependencies = [
+ "rustc-hash 2.1.4",
+ "serde",
+ "serde_json",
  "zstd",
 ]
 

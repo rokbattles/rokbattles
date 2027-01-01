@@ -8,9 +8,10 @@ use axum::{
 };
 use futures::StreamExt;
 use mongodb::{
-    bson::{Bson, doc},
+    bson::{Bson, Document, doc},
     options::{FindOneOptions, FindOptions, Hint},
 };
+use rokbattles_rgi::Model;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use self::{
@@ -20,7 +21,7 @@ use self::{
     list_mapper::{build_report_dedupe_key, map_matching_battle_list_document},
     match_builder::build_reports_match,
     query::{ReportsRequest, parse_reports_request},
-    types::{ReportByIdResponse, ReportRowWithCursor, ReportsResponse},
+    types::{BattleReportDetail, ReportByIdResponse, ReportRowWithCursor, ReportsResponse},
 };
 use super::{FETCH_LIMIT, PAGE_SIZE};
 use crate::{
@@ -38,6 +39,7 @@ pub(crate) mod list_mapper;
 mod map_context;
 mod match_builder;
 mod query;
+mod rgi;
 mod stratagems;
 mod structure_override;
 pub(crate) mod types;
@@ -187,7 +189,10 @@ async fn load_report(
     report_id: String,
     receiver: Option<i64>,
 ) -> Result<ReportByIdResponse, ApiError> {
-    let options = FindOneOptions::builder().projection(build_battle_detail_projection()).build();
+    let model = state.rgi_model.as_ref();
+    let options = FindOneOptions::builder()
+        .projection(build_battle_detail_projection(model.is_some()))
+        .build();
 
     let mut filter = build_battle_detail_filter(&report_id);
     if let Some(receiver) = receiver {
@@ -201,10 +206,22 @@ async fn load_report(
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
 
-    Ok(ReportByIdResponse {
-        id: report_id,
-        mail: mail.as_ref().and_then(map_battle_detail_document),
-    })
+    Ok(ReportByIdResponse { id: report_id, mail: report_detail(mail, model).await })
+}
+
+async fn report_detail(
+    mail: Option<Document>,
+    model: Option<&Arc<Model>>,
+) -> Option<BattleReportDetail> {
+    let mail = mail?;
+    let mut report = map_battle_detail_document(&mail)?;
+    if let Some(model) = model
+        && let Some(battle) = rgi::battle(&mail)
+    {
+        drop(mail);
+        report.rgi = rgi::predict(Arc::clone(model), battle).await;
+    }
+    Some(report)
 }
 
 fn parse_report_id(raw_id: &str) -> Result<String, ApiError> {
