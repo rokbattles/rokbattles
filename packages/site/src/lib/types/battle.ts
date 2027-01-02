@@ -4,6 +4,43 @@ export type BattleMail = {
   summary: BattleSummary;
   opponents: readonly BattleOpponent[];
   timeline: BattleTimeline;
+  rgi?: BattleRgi;
+};
+
+type RgiChange = {
+  elapsed: number;
+  duration: number;
+  actual: number;
+  expected: number;
+};
+
+type RgiRisk = { elapsed: number; probability: number };
+
+export type BattleRgi = {
+  model: `RGI-${number}`;
+  role: "rally" | "garrison";
+  openingTroops: number;
+  analysis?: {
+    lowestStrength: { elapsed: number; troops: number };
+    closingTroops: number;
+    notableChange: RgiChange | null;
+    lowestCoverage: {
+      elapsed: number;
+      duration: number;
+      ratio: number;
+      netChange: number;
+      notableShortfall: boolean;
+    } | null;
+    peakRisk: RgiRisk | null;
+  };
+  changes: readonly RgiChange[];
+  replacement: readonly {
+    elapsed: number;
+    duration: number;
+    arrivalsPerMinute: number;
+    expectedPerMinute: number;
+  }[];
+  risk: readonly RgiRisk[];
 };
 
 export type BattleMetadata = {

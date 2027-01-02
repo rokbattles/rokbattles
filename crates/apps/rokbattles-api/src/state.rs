@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::{fs::File, path::Path, sync::Arc};
+
+use rokbattles_rgi::Model;
 
 use crate::{
     auth::account_operations::AccountOperations,
@@ -38,6 +40,7 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) test_discord_identity: Option<crate::db::DiscordUserUpsert>,
     pub(crate) kdmt_token: Option<String>,
+    pub(crate) rgi_model: Option<Arc<Model>>,
     pub(crate) oidc: Option<Arc<Oidc>>,
     pub(crate) developer_apps: Option<DeveloperAppsStore>,
     pub(crate) program_applications: Option<ProgramApplicationsState>,
@@ -64,6 +67,7 @@ impl AppState {
             #[cfg(test)]
             test_discord_identity: None,
             kdmt_token: None,
+            rgi_model: None,
             program_applications: None,
             developer_apps: None,
             oidc: None,
@@ -72,6 +76,12 @@ impl AppState {
 
     pub fn with_kdmt_token(mut self, token: Option<String>) -> Self {
         self.kdmt_token = token;
+        self
+    }
+
+    /// Load the optional replay model once before accepting requests.
+    pub fn with_rgi_model_path(mut self, path: Option<&Path>) -> Self {
+        self.rgi_model = load_rgi_model(path);
         self
     }
 
@@ -95,5 +105,16 @@ impl AppState {
     ) -> Self {
         self.program_applications = Some(ProgramApplicationsState { store, turnstile });
         self
+    }
+}
+
+pub(crate) fn load_rgi_model(path: Option<&Path>) -> Option<Arc<Model>> {
+    match File::open(path?).and_then(Model::from_reader) {
+        Ok(model) => Some(Arc::new(model)),
+        Err(error) => {
+            // File paths and parser errors may contain sensitive configuration or file contents.
+            tracing::warn!(kind = ?error.kind(), "Failed to load RGI_MODEL_PATH, serving reports without RGI");
+            None
+        }
     }
 }

@@ -98,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         discord_oauth,
     )
     .with_kdmt_token(config.kdmt_token)
+    .with_rgi_model_path(config.rgi_model_path.as_deref())
     .with_developer_apps(developer_apps)
     .with_program_applications(program_applications, turnstile);
     let state = match oidc {

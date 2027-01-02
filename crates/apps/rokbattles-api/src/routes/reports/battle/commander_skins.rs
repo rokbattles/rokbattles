@@ -25,7 +25,7 @@ mod tests {
 
     #[test]
     fn projects_cosmetics_for_every_commander_in_both_responses() {
-        for projection in [build_battle_list_projection(), build_battle_detail_projection()] {
+        for projection in [build_battle_list_projection(), build_battle_detail_projection(false)] {
             for side in ["sender", "opponents"] {
                 for slot in ["primary", "secondary"] {
                     let path = format!("{side}.commanders.{slot}.skins");
